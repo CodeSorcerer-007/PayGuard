@@ -29,6 +29,16 @@ test-results/
 firmware/.pio/
 firmware/.vscode/
 
+# Android
+android/.gradle/
+android/local.properties
+android/**/build/
+android/*.iml
+android/.idea/
+*.apk
+*.aab
+!android/app/src/main/java/com/payguard/android/data/
+
 # Misc
 .DS_Store
 Thumbs.db

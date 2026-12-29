@@ -1,0 +1,483 @@
+{
+  "format": "PAYGUARD_EVIDENCE_V1",
+  "environment": "demo",
+  "exported_at": 1798537808,
+  "receipt": {
+    "type": "RECEIPT_V1",
+    "body": {
+      "actual_total_paise": 75000,
+      "agent_id": "agent01",
+      "agent_mode": "SCRIPTED",
+      "balance_after_paise": 925000,
+      "balance_before_paise": 1000000,
+      "challenge_id": null,
+      "debited_paise": 75000,
+      "decided_at": 1798537808,
+      "decision_trace": [
+        {
+          "actual": "active",
+          "check": "emergency_stop",
+          "expected": "active",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "matched",
+          "check": "device_key_pin",
+          "expected": "74ecb3d42ddb",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "online",
+          "check": "device_online",
+          "expected": "online",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": true,
+          "check": "display_verified",
+          "expected": true,
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "unused",
+          "check": "request_id_fresh",
+          "expected": "unused",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": false,
+          "check": "quote_unpaid",
+          "expected": false,
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "redbus_demo",
+          "check": "merchant_known",
+          "expected": "registered",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "valid",
+          "check": "quote_signature",
+          "expected": "valid_ed25519",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "consistent",
+          "check": "quote_arithmetic_and_fields",
+          "expected": "consistent",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "abc_v1 (v1)",
+          "check": "registry_destination",
+          "expected": "abc_v1 (v1)",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "INR",
+          "check": "currency",
+          "expected": "INR",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": 1798537808,
+          "check": "quote_expiry",
+          "expected": "<1798538108",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "present",
+          "check": "permission_present",
+          "expected": "active_permission",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "valid",
+          "check": "permission_signature",
+          "expected": "valid_ed25519",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "74ecb3d42ddb",
+          "check": "permission_key_fingerprint",
+          "expected": "74ecb3d42ddb",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": 1,
+          "check": "auth_generation",
+          "expected": 1,
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": 1798537808,
+          "check": "permission_expiry",
+          "expected": "<1798538108",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": 1,
+          "check": "remaining_uses",
+          "expected": ">=1",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "owner01",
+          "check": "owner_binding",
+          "expected": "owner01",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "LIMIT",
+          "check": "consent_mode",
+          "expected": "LIMIT",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "redbus_demo",
+          "check": "seller_id",
+          "expected": "redbus_demo",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "abc_v1",
+          "check": "destination_ref",
+          "expected": "abc_v1",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "BUS",
+          "check": "purpose",
+          "expected": "BUS",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "CHE->BLR",
+          "check": "route",
+          "expected": "CHE->BLR",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "20261230",
+          "check": "travel_date",
+          "expected": "20261230",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": 1,
+          "check": "passengers",
+          "expected": 1,
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": 75000,
+          "check": "amount_limit",
+          "expected": "<=79999",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": 75000,
+          "check": "cumulative_allowance",
+          "expected": "<=79999",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "redbus_demo",
+          "check": "current_policy_seller",
+          "expected": [
+            "redbus_demo"
+          ],
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": "BUS",
+          "check": "current_policy_purpose",
+          "expected": [
+            "BUS"
+          ],
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": 75000,
+          "check": "current_policy_max_tx",
+          "expected": "<=200000",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": 75000,
+          "check": "daily_limit_ist",
+          "expected": "<=200000",
+          "reason_code": "OK",
+          "status": "PASS"
+        },
+        {
+          "actual": 1000000,
+          "check": "balance_sufficient",
+          "expected": ">=75000",
+          "reason_code": "OK",
+          "status": "PASS"
+        }
+      ],
+      "event_hash": "746f04ec82735fc8589f2efec0ab164224551315e587e3707cf31db670642046",
+      "event_seq": 6,
+      "explanation": "Paid \u20b9750.00 to redbus_demo (abc_v1). Ledger ref: LDG-2E7A756D4E6A.",
+      "first_mismatch_field": null,
+      "issued_at": 1798537808,
+      "ledger_ref": "LDG-2E7A756D4E6A",
+      "mode": "LIMIT",
+      "owner_id": "owner01",
+      "permission_id": "prm_40f6d6a66b061632",
+      "policy_snapshot": {
+        "allowed_purposes": [
+          "BUS"
+        ],
+        "allowed_sellers": [
+          "redbus_demo"
+        ],
+        "auth_generation": 1,
+        "daily_limit_paise": 200000,
+        "max_tx_paise": 200000,
+        "policy_version": 1
+      },
+      "quote_id": "qt_dc9f8135e6fbdf0a",
+      "reason_code": "APPROVED",
+      "receipt_id": "rcp_b86d5e60b7d57fcf",
+      "requested_seller_id": "redbus_demo",
+      "status": "PAID",
+      "tx_id": "tx_71d5d2bf2905dc58"
+    },
+    "receipt_sha256": "2ea0bcda8b3f82045d3ad4f3d0a6e42f94c6ecdd6210251e3b1ac17715ed08ef",
+    "signature_hex": "14ab504203e04b3ba074b3fa73508f4b0a2db749e2764eba8fac7ae7cb722fc3f741ba73b5139f47b623d8ea78fda3441c5bed46c578643777c268f6223e5104",
+    "server_receipt_pubkey": "b7ee732a6347cd8c5af50fe317484b21657c6e24ac084ad48dac9de4c3a6e923"
+  },
+  "authorisation": {
+    "available": true,
+    "permission_id": "prm_40f6d6a66b061632",
+    "mode": "LIMIT",
+    "key_fingerprint": "74ecb3d42ddb21d98e562f571cc7ba133bb68d53bc3122f815946464eff2c4ce",
+    "payload_ascii": "PG2|LIMIT|demo|74ecb3d42ddb21d98e562f571cc7ba133bb68d53bc3122f815946464eff2c4ce|owner01|agent01|40f6d6a66b0616322225ef6b3fe2d479|6e48596d333c48534c1217940659dd0a|1|BUS|redbus_demo|abc_v1|CHE|BLR|20261230|1|INR|79999|1|-|1798537808|1798537868|1798538108",
+    "signature_hex": "0323a2046be208136854df48a2771502f5a38083b6a3c1d7778421026d49555913f20e2d76b4598b58289ffcff26c30ac100c6a6394d00655d21e6298fd61201",
+    "inclusive_limit": false,
+    "issued_at": 1798537808,
+    "expires_at": 1798538108
+  },
+  "quote": {
+    "available": true,
+    "quote_id": "qt_dc9f8135e6fbdf0a",
+    "seller_id": "redbus_demo",
+    "body": {
+      "base_fare_paise": 75000,
+      "currency": "INR",
+      "destination": "BLR",
+      "destination_ref": "abc_v1",
+      "destination_version": 1,
+      "environment": "demo",
+      "expires_at": 1798538108,
+      "fees_paise": 0,
+      "issued_at": 1798537808,
+      "operator_name": "ABC Travels",
+      "origin": "CHE",
+      "passengers": 1,
+      "product_type": "BUS",
+      "quote_id": "qt_dc9f8135e6fbdf0a",
+      "seller_id": "redbus_demo",
+      "title": "ABC Travels \u00b7 AC Sleeper Express",
+      "total_paise": 75000,
+      "travel_date": "20261230"
+    },
+    "quote_sha256": "1021f6406e6c077eeee2aa705295cc7e1b9ac2c807309bd7c21a28c2fe833e86",
+    "signature_hex": "18bf3d65dd09fdec0edb33cffeedfbc00f0c0f5b1797922bef21e08471d91aeb1236d7f4b343ea5d15f77a1ce5a994a70ebecbe6233eb328b075aa331b4d9503"
+  },
+  "ledger": {
+    "debited": true,
+    "ledger_ref": "LDG-2E7A756D4E6A",
+    "amount_paise": 75000,
+    "balance_before_paise": 1000000,
+    "balance_after_paise": 925000,
+    "committed_at": 1798537808,
+    "ist_day": "2026-12-29"
+  },
+  "events": [
+    {
+      "body": {
+        "actor": "system",
+        "created_at": 1798537807,
+        "details": {
+          "environment": "demo",
+          "starting_balance_paise": 1000000
+        },
+        "entity_id": null,
+        "entity_type": null,
+        "event_id": "evt_254ee5086f581040",
+        "event_type": "WORKSPACE_INIT",
+        "outcome": "OK",
+        "owner_id": "owner01",
+        "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "reason_code": "OK",
+        "seq": 1
+      },
+      "event_hash": "a136ab71e5981784ca1ac7983e82044502343d65f6e73d6c3368b956267735ae"
+    },
+    {
+      "body": {
+        "actor": "owner01",
+        "created_at": 1798537807,
+        "details": {
+          "firmware_version": "0.1.0-sim",
+          "key_fingerprint": "74ecb3d42ddb21d98e562f571cc7ba133bb68d53bc3122f815946464eff2c4ce",
+          "label": "PayGuard Simulator (Isolated)",
+          "role": "simulator"
+        },
+        "entity_id": "74ecb3d42ddb21d9",
+        "entity_type": "device",
+        "event_id": "evt_27ad3d3599ab8a37",
+        "event_type": "DEVICE_ENROLLED",
+        "outcome": "OK",
+        "owner_id": "owner01",
+        "prev_hash": "a136ab71e5981784ca1ac7983e82044502343d65f6e73d6c3368b956267735ae",
+        "reason_code": "OK",
+        "seq": 2
+      },
+      "event_hash": "f6d5ca87f326b1b1034f67c5a4e7ea9c294040395f3542465f1a77d59ec936cf"
+    },
+    {
+      "body": {
+        "actor": "owner01",
+        "created_at": 1798537808,
+        "details": {
+          "amount_paise": 79999,
+          "grant_id": "40f6d6a66b0616322225ef6b3fe2d479",
+          "inclusive_limit": false,
+          "mode": "LIMIT",
+          "seller": "redbus_demo",
+          "uses": 1
+        },
+        "entity_id": "chl_8508a26ec7e94237",
+        "entity_type": "challenge",
+        "event_id": "evt_1a1f02faf9735449",
+        "event_type": "CHALLENGE_CREATED",
+        "outcome": "PENDING",
+        "owner_id": "owner01",
+        "prev_hash": "f6d5ca87f326b1b1034f67c5a4e7ea9c294040395f3542465f1a77d59ec936cf",
+        "reason_code": "OK",
+        "seq": 3
+      },
+      "event_hash": "26c84bf8f69f904d03aec927d03a9d35907ca7c2e1c4f9ed8624d33c27573730"
+    },
+    {
+      "body": {
+        "actor": "74ecb3d42ddb",
+        "created_at": 1798537808,
+        "details": {
+          "amount_paise": 79999,
+          "mode": "LIMIT",
+          "seller": "redbus_demo",
+          "uses": 1
+        },
+        "entity_id": "prm_40f6d6a66b061632",
+        "entity_type": "permission",
+        "event_id": "evt_0c742c665a07d99d",
+        "event_type": "PERMISSION_SIGNED",
+        "outcome": "ACTIVE",
+        "owner_id": "owner01",
+        "prev_hash": "26c84bf8f69f904d03aec927d03a9d35907ca7c2e1c4f9ed8624d33c27573730",
+        "reason_code": "APPROVED",
+        "seq": 4
+      },
+      "event_hash": "18725a3740dec56afdca2df69561e8786e877315673fa3084ac12a4a87b0eb67"
+    },
+    {
+      "body": {
+        "actor": "agent01",
+        "created_at": 1798537808,
+        "details": {
+          "debited_paise": 0,
+          "first_mismatch_field": "seller_id",
+          "ledger_ref": null,
+          "permission_id": "prm_40f6d6a66b061632",
+          "quote_id": "qt_1769ffaadf3e2f80",
+          "requested_paise": 75000,
+          "seller_id": "other_demo"
+        },
+        "entity_id": "tx_e4511a2306ca52f1",
+        "entity_type": "transaction",
+        "event_id": "evt_c175f0ce1cbf28eb",
+        "event_type": "PAYMENT_BLOCKED",
+        "outcome": "BLOCKED",
+        "owner_id": "owner01",
+        "prev_hash": "18725a3740dec56afdca2df69561e8786e877315673fa3084ac12a4a87b0eb67",
+        "reason_code": "SELLER_NOT_ALLOWED",
+        "seq": 5
+      },
+      "event_hash": "d68b2b1e2a1b146d6a112e8d66008db7a21edccc141c6b249920448bf3b96e39"
+    },
+    {
+      "body": {
+        "actor": "agent01",
+        "created_at": 1798537808,
+        "details": {
+          "debited_paise": 75000,
+          "first_mismatch_field": null,
+          "ledger_ref": "LDG-2E7A756D4E6A",
+          "permission_id": "prm_40f6d6a66b061632",
+          "quote_id": "qt_dc9f8135e6fbdf0a",
+          "requested_paise": 75000,
+          "seller_id": "redbus_demo"
+        },
+        "entity_id": "tx_71d5d2bf2905dc58",
+        "entity_type": "transaction",
+        "event_id": "evt_af3e21cf4a570b4e",
+        "event_type": "PAYMENT_PAID",
+        "outcome": "PAID",
+        "owner_id": "owner01",
+        "prev_hash": "d68b2b1e2a1b146d6a112e8d66008db7a21edccc141c6b249920448bf3b96e39",
+        "reason_code": "APPROVED",
+        "seq": 6
+      },
+      "event_hash": "746f04ec82735fc8589f2efec0ab164224551315e587e3707cf31db670642046"
+    }
+  ],
+  "checkpoint": {
+    "type": "CHECKPOINT_V1",
+    "body": {
+      "checkpoint_id": "chk_0f0665f618d5",
+      "head_seq": 6,
+      "head_hash": "746f04ec82735fc8589f2efec0ab164224551315e587e3707cf31db670642046",
+      "created_at": 1798537808,
+      "server_receipt_pubkey": "b7ee732a6347cd8c5af50fe317484b21657c6e24ac084ad48dac9de4c3a6e923"
+    },
+    "signature_hex": "9dfe95b19396ce6276bacc455a20a3ebed2e17f6f048f26f07f304f81a73688a792f21b80e77b2928f1e00083294dd36b541e4c723cf0bb76a2e23940a1ac709"
+  }
+}

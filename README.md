@@ -86,3 +86,4 @@ See [docs/HARDWARE_BRINGUP.md](docs/HARDWARE_BRINGUP.md) for systemd setup, seri
 - [docs/API.md](docs/API.md) — Protected API surfaces and examples
 - [docs/VALIDATION_REPORT.md](docs/VALIDATION_REPORT.md) — Exact test commands, outcomes, race counts, latency metrics, hardware status
 - [docs/checklist.md](docs/checklist.md) — Live implementation & verification checklist
+- [android/README.md](android/README.md) — Native Kotlin + Jetpack Compose Android app (live host + on-device Ed25519 sandbox)

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Common USB-to-UART bridges used by classic ESP32 DevKit V1 and ESP32-S3 boards -->
+<resources>
+    <!-- Silicon Labs CP210x (0x10C4) -->
+    <usb-device vendor-id="4292" />
+    <!-- QinHeng CH340/CH341/CH9102 (0x1A86) -->
+    <usb-device vendor-id="6790" />
+    <!-- FTDI FT232 (0x0403) -->
+    <usb-device vendor-id="1027" />
+    <!-- Espressif native USB JTAG/Serial (0x303A) -->
+    <usb-device vendor-id="12346" />
+</resources>

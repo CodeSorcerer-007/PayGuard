@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PayGuard</string>
+    <string name="app_tagline">AI can request your money. Only you can authorise it.</string>
+</resources>

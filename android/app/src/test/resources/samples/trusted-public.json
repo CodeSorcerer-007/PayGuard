@@ -1,0 +1,36 @@
+{
+  "format": "PAYGUARD_TRUST_V1",
+  "environment": "demo",
+  "created_at": 1798537808,
+  "signers": {
+    "74ecb3d42ddb21d98e562f571cc7ba133bb68d53bc3122f815946464eff2c4ce": {
+      "key_fingerprint": "74ecb3d42ddb21d98e562f571cc7ba133bb68d53bc3122f815946464eff2c4ce",
+      "pubkey_hex": "62c6d79d22415b649c1f7aad18d17f86b404c9a01e7605cf12ddb330eafef4b5",
+      "role": "simulator",
+      "label": "PayGuard Simulator (Isolated)"
+    }
+  },
+  "merchants": {
+    "other_demo": {
+      "seller_id": "other_demo",
+      "display_name": "Other Marketplace Demo (Simulated)",
+      "destination_ref": "other_v1",
+      "destination_version": 1,
+      "pubkey_hex": "e2fe4717badfce1b4357b42cfde015eadc39c059b09c32824c73447852489484",
+      "role": "merchant"
+    },
+    "redbus_demo": {
+      "seller_id": "redbus_demo",
+      "display_name": "RedBus Demo (Simulated)",
+      "destination_ref": "abc_v1",
+      "destination_version": 1,
+      "pubkey_hex": "b015c73b7b81159d6079316bfaa5ff4a364e9ea984b5ae89e470e33c1a268506",
+      "role": "merchant"
+    }
+  },
+  "server_receipt_key": {
+    "role": "server_receipt",
+    "pubkey_hex": "b7ee732a6347cd8c5af50fe317484b21657c6e24ac084ad48dac9de4c3a6e923",
+    "key_fingerprint": "c0bd4a4f126602c8e38adfc4cf1ca8bf9eb512128aaef7e51879786406fd13ad"
+  }
+}
