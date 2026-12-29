@@ -1,0 +1,34 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets & local runtime data
+.env
+data/
+*.db
+*.db-wal
+*.db-shm
+credentials.json
+*.key
+*.seed
+*private*.json
+
+# Node / Web
+web/node_modules/
+web/dist/
+web/coverage/
+*.tsbuildinfo
+playwright-report/
+test-results/
+
+# Firmware
+firmware/.pio/
+firmware/.vscode/
+
+# Misc
+.DS_Store
+Thumbs.db

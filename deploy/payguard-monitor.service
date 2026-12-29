@@ -1,0 +1,16 @@
+[Unit]
+Description=PayGuard Physical Monitoring & Emergency-Control Console Serial Bridge
+After=network.target payguard.service
+Wants=payguard.service
+
+[Service]
+Type=simple
+User=payguard
+WorkingDirectory=/opt/payguard
+EnvironmentFile=/etc/payguard/payguard-monitor.env
+ExecStart=/opt/payguard/.venv/bin/python scripts/monitor_serial_service.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

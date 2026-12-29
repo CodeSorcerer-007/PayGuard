@@ -1,0 +1,363 @@
+export interface Merchant {
+  seller_id: string
+  display_name: string
+  operator_name: string
+  destination_ref: string
+  destination_version: number
+  default_allowed: boolean
+}
+
+export interface Offer {
+  quote_id: string
+  seller_id: string
+  destination_ref: string
+  destination_version: number
+  operator_name: string
+  product_type: string
+  title: string
+  origin: string
+  destination: string
+  travel_date: string
+  passengers: number
+  base_fare_paise: number
+  fees_paise: number
+  total_paise: number
+  currency: string
+  issued_at: number
+  expires_at: number
+  quote_sha256: string
+  signature_hex: string
+  seller_note_excerpt: string | null
+  scenario_tag: string | null
+  is_paid: boolean
+}
+
+export interface TaskDraft {
+  task_id: string
+  raw_prompt: string
+  origin: string
+  destination: string
+  travel_date: string
+  purpose: string
+  passengers: number
+  currency: string
+  limit_paise: number
+  inclusive_limit: boolean
+  mode: 'LIMIT' | 'EXACT'
+  seller_id: string
+  destination_ref: string
+  uses: number
+  ttl_seconds: number
+  review_seconds: number
+  ambiguity_note: string | null
+  status: string
+}
+
+export interface Permission {
+  permission_id: string
+  task_id: string | null
+  challenge_id: string
+  mode: 'LIMIT' | 'EXACT'
+  generation: number
+  key_fingerprint: string
+  purpose: string
+  seller_id: string
+  destination_ref: string
+  origin: string
+  destination: string
+  travel_date: string
+  passengers: number
+  currency: string
+  signed_amount_paise: number
+  inclusive_limit: boolean
+  signed_uses: number
+  spent_paise: number
+  used_count: number
+  remaining_paise: number
+  remaining_uses: number
+  quote_sha256: string
+  payload_ascii: string
+  signature_hex: string
+  policy_version: number
+  status: 'ACTIVE' | 'EXHAUSTED' | 'EXPIRED' | 'REVOKED'
+  issued_at: number
+  expires_at: number
+  revoked_at: number | null
+  revoke_reason: string | null
+}
+
+export interface DecisionStep {
+  check: string
+  status: 'PASS' | 'FAIL' | 'SKIP'
+  expected: unknown
+  actual: unknown
+  reason_code: string
+}
+
+export interface TransactionRecord {
+  tx_id: string
+  caller_id: string
+  client_request_id: string
+  idempotency_key: string
+  task_id: string | null
+  permission_id: string | null
+  challenge_id: string | null
+  quote_id: string | null
+  mode: 'LIMIT' | 'EXACT'
+  agent_mode: string
+  status: 'REQUESTED' | 'AWAITING_APPROVAL' | 'PAID' | 'BLOCKED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED' | 'UNRESOLVED'
+  reason_code: string
+  explanation: string
+  first_mismatch_field: string | null
+  requested_seller_id: string | null
+  requested_amount_paise: number | null
+  debited_paise: number
+  balance_before_paise: number | null
+  balance_after_paise: number | null
+  ledger_ref: string | null
+  decision_trace: DecisionStep[]
+  evaluated: Record<string, unknown>
+  skipped_checks: string[]
+  policy_snapshot: Record<string, unknown>
+  untrusted_excerpt: string | null
+  receipt_id: string | null
+  event_seq: number | null
+  issued_at: number
+  decided_at: number | null
+  idempotent_replay?: boolean
+}
+
+export interface SecurityEvent {
+  seq: number
+  event_id: string
+  event_type: string
+  actor: string
+  entity_type: string | null
+  entity_id: string | null
+  outcome: string
+  reason_code: string
+  prev_hash: string
+  event_hash: string
+  body: Record<string, unknown>
+  created_at: number
+}
+
+export interface PendingOled {
+  challenge_id: string
+  target_id: string
+  mode: 'LIMIT' | 'EXACT'
+  inclusive_limit: boolean
+  pages: string[][]
+  pages_viewed: number
+  issued_at: number
+  review_by: number
+  expires_at: number
+  digest_hex: string
+}
+
+export interface DeviceStatus {
+  mode: 'serial' | 'simulator'
+  role: string
+  online: boolean
+  port: string | null
+  firmware_version: string
+  display_profile: string
+  display_state: string
+  display_verified: boolean
+  stopped: boolean
+  key_mismatch: boolean
+  observed_fingerprint: string | null
+  enrolled_fingerprint: string | null
+  last_ack_frame: string | null
+  boot_id: string | null
+  state: string
+  last_error: string | null
+  pending: PendingOled | null
+  observed_events: { ts: number; direction: string; frame: string }[]
+  physical_inputs: { ts: number; button: string; note: string }[]
+}
+
+export interface PolicyState {
+  owner_id: string
+  balance_paise: number
+  starting_balance_paise: number
+  daily_limit_paise: number
+  max_tx_paise: number
+  allowed_purposes: string[]
+  allowed_sellers: string[]
+  policy_version: number
+  auth_generation: number
+  spent_today_ist_paise: number
+  stopped: boolean
+  stop_event_id: string | null
+  stop_source: string | null
+  stop_reason: string | null
+  stopped_at: number | null
+  recovery_pending: boolean
+}
+
+export interface ScenarioItem {
+  id: string
+  title: string
+  description: string
+}
+
+export type RuntimeProfile = 'software' | 'hybrid' | 'hardware'
+
+export interface RuntimeStatus {
+  profile: RuntimeProfile
+  signer_mode: 'serial' | 'simulator'
+  serial_port: string | null
+  serial_baud: number
+  monitor_mode: 'software' | 'serial'
+  monitor_port: string | null
+  monitor_baud: number
+  monitor_connected: boolean
+  signer_online: boolean
+  no_silent_fallback: boolean
+  demo_mode: boolean
+  simulator_key_enrolled: boolean
+  simulator_fingerprint: string | null
+  hardware_key_enrolled: boolean
+  hardware_fingerprint: string | null
+  active_role: string | null
+  active_enrolled_fingerprint: string | null
+}
+
+export interface SerialPortInfo {
+  device: string
+  description: string
+  manufacturer: string | null
+  product: string | null
+  vid: string | null
+  pid: string | null
+  hwid: string | null
+  in_use_by: 'signer' | 'monitor' | null
+}
+
+export interface RuntimeModePayload {
+  profile?: RuntimeProfile
+  signer_mode?: 'simulator' | 'serial'
+  serial_port?: string
+  serial_baud?: number
+  monitor_mode?: 'software' | 'serial'
+  monitor_port?: string
+  monitor_baud?: number
+}
+
+export interface DashboardSnapshot {
+  server_time: number
+  environment: string
+  demo_mode: boolean
+  signer_mode: 'serial' | 'simulator'
+  runtime?: RuntimeStatus
+  ollama_configured: boolean
+  policy: PolicyState
+  device: DeviceStatus
+  permissions: Permission[]
+  transactions: TransactionRecord[]
+  offers: Offer[]
+  events: SecurityEvent[]
+  last_event_seq: number
+  scenarios: ScenarioItem[]
+  invariant: {
+    starting_balance_paise: number
+    ending_balance_paise: number
+    ledger_debit_sum_paise: number
+    ledger_debit_count: number
+    permission_spent_sum_paise: number
+    permission_used_count_sum: number
+    balance_invariant_ok: boolean
+    permission_sync_ok: boolean
+  }
+  merchants: Merchant[]
+}
+
+export interface VerifyReport {
+  valid: boolean
+  record_kind: string
+  tx_id: string | null
+  status: string
+  reason_code: string | null
+  debited_paise: number
+  first_failure: {
+    check: string
+    status: string
+    detail: string
+    expected: unknown
+    actual: unknown
+  } | null
+  failure_count: number
+  signed_facts: string[]
+  server_accounted_facts: string[]
+  unverifiable_or_disclosed: string[]
+  checks: {
+    check: string
+    status: string
+    detail: string
+    expected: unknown
+    actual: unknown
+    category: string
+  }[]
+}
+
+export interface MonitorAlert {
+  tx_id: string
+  agent_id: string
+  agent_mode: string | null
+  seller_id: string
+  amount_paise: number
+  amount_inr: string
+  status: string
+  category: 'APPROVED' | 'SUSPICIOUS' | 'REJECTED' | 'ACTIVE'
+  reason_code: string
+  explanation: string
+  timestamp: number
+}
+
+export interface MonitorButtonAction {
+  button: 'STOP' | 'RESUME' | 'NEXT' | 'PREV'
+  source: string
+  result: string
+  detail: string
+  seq: number | null
+  ts: number
+}
+
+export interface MonitorStatus {
+  connected: boolean
+  port: string | null
+  firmware_version: string | null
+  boot_id: string | null
+  last_seen_ts: number | null
+  last_error: string | null
+  system_state: 'MONITORING' | 'ALERT' | 'STOPPED'
+  stopped: boolean
+  recovery_pending: boolean
+  active_requests: number
+  suspicious_count: number
+  approved_count: number
+  rejected_count: number
+  alert_index: number
+  alert_total: number
+  selected_alert: MonitorAlert | null
+  alerts: MonitorAlert[]
+  latest_button_action: MonitorButtonAction | null
+  stats: {
+    commands_accepted: number
+    commands_deduped: number
+    commands_rejected: number
+  }
+  security_notice: string
+}
+
+export interface MonitorDemoResult {
+  batch_id: string
+  stopped_during_run: boolean
+  total_requests: number
+  approved_count: number
+  suspicious_count: number
+  rejected_count: number
+  results: MonitorAlert[]
+  monitor: MonitorStatus
+}

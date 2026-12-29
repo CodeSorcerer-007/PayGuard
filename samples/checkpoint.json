@@ -1,0 +1,11 @@
+{
+  "type": "CHECKPOINT_V1",
+  "body": {
+    "checkpoint_id": "chk_0f0665f618d5",
+    "head_seq": 6,
+    "head_hash": "746f04ec82735fc8589f2efec0ab164224551315e587e3707cf31db670642046",
+    "created_at": 1798537808,
+    "server_receipt_pubkey": "b7ee732a6347cd8c5af50fe317484b21657c6e24ac084ad48dac9de4c3a6e923"
+  },
+  "signature_hex": "9dfe95b19396ce6276bacc455a20a3ebed2e17f6f048f26f07f304f81a73688a792f21b80e77b2928f1e00083294dd36b541e4c723cf0bb76a2e23940a1ac709"
+}

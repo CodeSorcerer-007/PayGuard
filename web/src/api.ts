@@ -1,0 +1,205 @@
+import type {
+  DashboardSnapshot,
+  MonitorDemoResult,
+  MonitorStatus,
+  Permission,
+  RuntimeModePayload,
+  RuntimeStatus,
+  SerialPortInfo,
+  TaskDraft,
+  TransactionRecord,
+  VerifyReport,
+} from './types'
+
+let csrfToken = ''
+
+export function setCsrfToken(tok: string): void {
+  csrfToken = tok
+}
+
+export class ApiError extends Error {
+  status: number
+  reasonCode: string
+  constructor(status: number, reasonCode: string, message: string) {
+    super(message)
+    this.status = status
+    this.reasonCode = reasonCode
+  }
+}
+
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method || 'GET').toUpperCase()
+  const headers = new Headers(init.headers)
+  if (!headers.has('Content-Type') && init.body) {
+    headers.set('Content-Type', 'application/json')
+  }
+  if (csrfToken && ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) {
+    headers.set('X-CSRF-Token', csrfToken)
+  }
+  const resp = await fetch(path, { ...init, headers, credentials: 'same-origin' })
+  const data = await resp.json().catch(() => ({}))
+  if (!resp.ok) {
+    throw new ApiError(
+      resp.status,
+      typeof data.reason_code === 'string' ? data.reason_code : 'ERROR',
+      typeof data.detail === 'string' ? data.detail : `Request failed (${resp.status})`,
+    )
+  }
+  return data as T
+}
+
+export const api = {
+  demoBootstrap: () =>
+    apiFetch<{ role: string; csrf_token: string; signer_mode: 'serial' | 'simulator' }>('/api/auth/demo-bootstrap', {
+      method: 'POST',
+      headers: { 'X-PayGuard-Bootstrap': '1' },
+    }),
+
+  login: (token: string) =>
+    apiFetch<{ role: string; csrf_token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+
+  authStatus: () =>
+    apiFetch<{ authenticated: boolean; role: string | null; caller_id: string | null; csrf_token: string | null; demo_bootstrap_available: boolean }>('/api/auth/status'),
+
+  me: () => apiFetch<{ role: string; caller_id: string; csrf_token: string | null }>('/api/auth/me'),
+
+  snapshot: () => apiFetch<DashboardSnapshot>('/api/dashboard/snapshot'),
+
+  createTask: (prompt: string, overrides?: Partial<TaskDraft>) =>
+    apiFetch<TaskDraft>('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify({ prompt, ...overrides }),
+    }),
+
+  createPermission: (body: {
+    task_id?: string | null
+    seller_id: string
+    purpose: string
+    origin: string
+    destination: string
+    travel_date: string
+    passengers: number
+    amount_paise: number
+    inclusive_limit: boolean
+    uses: number
+    ttl_seconds?: number
+    review_seconds?: number
+  }) =>
+    apiFetch<{ challenge_id: string; status: string; payload_ascii: string; target_id: string }>('/api/permissions', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  revokePermission: (id: string) =>
+    apiFetch<Permission>(`/api/permissions/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
+
+  revokeTx: (id: string) =>
+    apiFetch<TransactionRecord>(`/api/transactions/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
+
+  refreshOffers: (origin = 'CHE', destination = 'BLR', travel_date?: string, passengers = 1) =>
+    apiFetch<{ offers: DashboardSnapshot['offers']; server_time: number }>('/api/tickets/search', {
+      method: 'POST',
+      body: JSON.stringify({ origin, destination, travel_date, passengers, refresh: true }),
+    }),
+
+  submitTransaction: (body: {
+    quote_id: string
+    task_id?: string | null
+    permission_id?: string | null
+    mode: 'LIMIT' | 'EXACT'
+    agent_mode: string
+    client_request_id?: string
+    idempotency_key?: string
+  }) => {
+    const idem = body.idempotency_key || `ui_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`
+    const { idempotency_key: _ignored, ...rest } = body
+    return apiFetch<TransactionRecord>('/api/transactions', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idem },
+      body: JSON.stringify(rest),
+    })
+  },
+
+  simulateTx: (txId: string, scenario: 'replay' | 'wrong_seller' | 'split_fragment') =>
+    apiFetch<TransactionRecord>(`/api/transactions/${encodeURIComponent(txId)}/simulate`, {
+      method: 'POST',
+      body: JSON.stringify({ scenario }),
+    }),
+
+  stop: (reason = 'Emergency Stop activated from dashboard.') =>
+    apiFetch<{ stopped: boolean; stop_event_id: string; auth_generation: number }>('/api/stop', {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  resume: () =>
+    apiFetch<{ status: string; auth_generation?: number; nonce?: string }>('/api/resume', { method: 'POST' }),
+
+  updatePolicy: (body: { daily_limit_paise?: number; max_tx_paise?: number; allowed_sellers?: string[]; allowed_purposes?: string[] }) =>
+    apiFetch<DashboardSnapshot['policy']>('/api/policy', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  pairDevice: (expected_fingerprint: string, label = 'ESP32 A · PayGuard Key') =>
+    apiFetch<{ key_fingerprint: string; role: string }>('/api/device/pair', {
+      method: 'POST',
+      body: JSON.stringify({ expected_fingerprint, label }),
+    }),
+
+  simAction: (action: 'details' | 'approve' | 'reject' | 'stop' | 'recover_hold' | 'swap_b' | 'unswap_b' | 'disconnect' | 'reconnect' | 'display_fault' | 'display_ok') =>
+    apiFetch<{ ok: boolean; detail?: string; device: DashboardSnapshot['device'] }>('/api/simulator/action', {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
+
+  runScenario: (scenario_id: string, amount_paise_override?: number) =>
+    apiFetch<Record<string, unknown>>('/api/scenarios/run', {
+      method: 'POST',
+      body: JSON.stringify({ scenario_id, amount_paise_override }),
+    }),
+
+  searchHistory: (q: string) =>
+    apiFetch<{ transactions: TransactionRecord[]; invariant: DashboardSnapshot['invariant'] }>(
+      `/api/transactions${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+    ),
+
+  exportEvidence: (txId: string) =>
+    apiFetch<Record<string, unknown>>(`/api/transactions/${encodeURIComponent(txId)}/evidence`),
+
+  trustBundle: () => apiFetch<Record<string, unknown>>('/api/trust-bundle'),
+
+  verifyEvidence: (evidence: Record<string, unknown>, alter_amount_plus_one_rupee = false) =>
+    apiFetch<VerifyReport>('/api/verify', {
+      method: 'POST',
+      body: JSON.stringify({ evidence, alter_amount_plus_one_rupee }),
+    }),
+
+  monitorStatus: () => apiFetch<MonitorStatus>('/api/monitor/status'),
+
+  monitorButton: (button: 'STOP' | 'RESUME' | 'NEXT' | 'PREV') =>
+    apiFetch<{ ok: boolean; result: string; detail?: string; state?: MonitorStatus }>('/api/monitor/button', {
+      method: 'POST',
+      body: JSON.stringify({ button }),
+    }),
+
+  monitorDemo: (include_suspicious = true, seed_permission_if_missing = true) =>
+    apiFetch<MonitorDemoResult>('/api/monitor/demo', {
+      method: 'POST',
+      body: JSON.stringify({ include_suspicious, seed_permission_if_missing }),
+    }),
+
+  hardwarePorts: () =>
+    apiFetch<{ ports: SerialPortInfo[]; runtime: RuntimeStatus }>('/api/hardware/ports'),
+
+  runtimeMode: () => apiFetch<RuntimeStatus>('/api/runtime/mode'),
+
+  setRuntimeMode: (payload: RuntimeModePayload) =>
+    apiFetch<{ runtime: RuntimeStatus; device: DashboardSnapshot['device']; monitor: MonitorStatus }>('/api/runtime/mode', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+}

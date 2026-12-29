@@ -1,0 +1,22 @@
+[Unit]
+Description=PayGuard Local Authorisation Host (Single-Worker USB Bridge + Web Console)
+After=network.target time-sync.target
+Wants=time-sync.target
+
+[Service]
+Type=simple
+User=payguard
+Group=payguard
+SupplementaryGroups=dialout
+WorkingDirectory=/opt/payguard
+EnvironmentFile=/etc/payguard/payguard.env
+ExecStart=/opt/payguard/.venv/bin/python -m payguard
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/payguard
+
+[Install]
+WantedBy=multi-user.target
