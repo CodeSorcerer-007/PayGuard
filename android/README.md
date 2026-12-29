@@ -35,7 +35,9 @@ Native Kotlin + Jetpack Compose + Material 3 Android companion and standalone ve
 
 ## Build & Test
 
-Requires JDK 17+ (JDK 21 works) and Android SDK Platform 35.
+A prebuilt debug APK is included at [releases/payguard-debug.apk](releases/payguard-debug.apk) (`21 MB`, SHA-256 `08acaf756c0b139f7792a22be40dce95e012f48da8187ab610dcf79bb3cfeaf0`).
+
+Requires JDK 17+ (JDK 21 works) and Android SDK Platform 35 to build from source.
 
 ```bash
 cd android

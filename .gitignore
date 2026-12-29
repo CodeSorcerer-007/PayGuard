@@ -37,6 +37,7 @@ android/*.iml
 android/.idea/
 *.apk
 *.aab
+!android/releases/*.apk
 !android/app/src/main/java/com/payguard/android/data/
 
 # Misc
