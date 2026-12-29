@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AlertTriangle, Check, X } from 'lucide-react'
 import { api } from '../api'
 import { formatInr, formatIst, shortHex } from '../format'
@@ -11,13 +11,15 @@ import { RaceResultGrid, SplitAllowanceBar } from './StageChoreography'
 import { ScenarioIcon } from './StageVisuals'
 import { SwissHeadline } from './SwissChrome'
 
-type LabTab = 'defenses' | 'device' | 'verify' | 'rules'
+export type LabTab = 'defenses' | 'device' | 'verify' | 'rules'
 const SWISS_EASE = [0.16, 1, 0.3, 1] as const
 
 interface Props {
   snapshot: DashboardSnapshot
   isOwner: boolean
   busy: boolean
+  requestedTab?: LabTab
+  onTabChange?: (tab: LabTab) => void
   onRefresh: () => void
   onSelectTx: (tx: TransactionRecord) => void
   onResume: () => void
@@ -90,9 +92,20 @@ function summarizeScenarioOutcome(result: Record<string, unknown>): {
   }
 }
 
-export function SafetyLab({ snapshot, isOwner, busy, onRefresh, onSelectTx, onResume, onSimAction }: Props) {
-  const [subTab, setSubTab] = useState<LabTab>('defenses')
+export function SafetyLab({ snapshot, isOwner, busy, requestedTab, onTabChange, onRefresh, onSelectTx, onResume, onSimAction }: Props) {
+  const [subTab, setSubTab] = useState<LabTab>(requestedTab || 'defenses')
   const reduce = useReducedMotion()
+
+  useEffect(() => {
+    if (requestedTab && requestedTab !== subTab) {
+      setSubTab(requestedTab)
+    }
+  }, [requestedTab]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  function selectTab(next: LabTab) {
+    setSubTab(next)
+    onTabChange?.(next)
+  }
 
   return (
     <div className="section-stack">
@@ -122,7 +135,7 @@ export function SafetyLab({ snapshot, isOwner, busy, onRefresh, onSelectTx, onRe
             role="tab"
             aria-selected={subTab === id}
             className={`seg-btn ${subTab === id ? 'active' : ''}`}
-            onClick={() => setSubTab(id)}
+            onClick={() => selectTab(id)}
           >
             {subTab === id && (
               <motion.span

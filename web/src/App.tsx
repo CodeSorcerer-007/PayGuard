@@ -1,11 +1,23 @@
 import { AnimatePresence, motion, MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ArrowRight, Check, ShieldCheck, Square, X } from 'lucide-react'
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  Cpu,
+  Crosshair,
+  FileCheck2,
+  Hexagon,
+  Sliders,
+  Square,
+  X,
+} from 'lucide-react'
 import { api, ApiError, setCsrfToken } from './api'
 import { NumberTicker, PanelCard, PermissionPreviewCard } from './components/MagicPrimitives'
 import { MonitorConsoleSection } from './components/MonitorConsoleSection'
 import { ProofDrawer } from './components/ProofDrawer'
-import { SafetyLab } from './components/SafetyLab'
+import { SafetyLab, type LabTab } from './components/SafetyLab'
 import {
   LockShutStamp,
   PassKeyBridge,
@@ -18,8 +30,17 @@ import {
   MagneticButton,
   ScrollProgressRule,
   SwissHeadline,
-  SwissTelemetryTape,
 } from './components/SwissChrome'
+import {
+  ButtonCableGlyph,
+  MiniCrossJunction,
+  MiniCycleDial,
+  MiniStrutDiagram,
+  MiniTowerGrid,
+  SystemSparkline,
+  TensegrityMark,
+  TensegrityTrustColumn,
+} from './components/TensegrityVisuals'
 import { formatCountdown, formatInr, formatIst, formatTravelDate, shortHex } from './format'
 import {
   humanCity,
@@ -50,6 +71,7 @@ export function App() {
   const [authNeeded, setAuthNeeded] = useState(false)
   const [tokenInput, setTokenInput] = useState('')
   const [nav, setNav] = useState<NavTab>('home')
+  const [labTab, setLabTab] = useState<LabTab>('defenses')
   const [step, setStep] = useState<Step>(1)
 
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT)
@@ -82,9 +104,9 @@ export function App() {
   }, [nav, step])
 
   useEffect(() => {
-    document.documentElement.dataset.theme = 'light'
+    document.documentElement.dataset.theme = 'tensegrity'
     try {
-      window.localStorage.setItem('pg_theme', 'light')
+      window.localStorage.setItem('pg_theme', 'tensegrity')
     } catch {
       // ignore storage errors
     }
@@ -454,12 +476,12 @@ export function App() {
     return (
       <MotionConfig reducedMotion="user">
         <div className="app-shell">
-          <div className="swiss-grid-backdrop" aria-hidden="true" />
-          <div className="page-wrap focused" style={{ maxWidth: 460, minHeight: '100dvh', justifyContent: 'center' }}>
+          <div className="blueprint-grain" aria-hidden="true" />
+          <div className="page-wrap focused" style={{ maxWidth: 460, minHeight: '100dvh', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
             <div className="auth-header">
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-                <span className="brand-mark"><ShieldCheck size={16} strokeWidth={2.2} /></span>
-                <span className="brand-name">PayGuard</span>
+                <TensegrityMark tone="ok" />
+                <span className="brand-name">PAYGUARD</span>
               </div>
               <SwissHeadline text="Sign in" lines={['Sign in']} className="page-title" />
               <p className="page-sub" style={{ marginTop: 8 }}>
@@ -497,7 +519,7 @@ export function App() {
   if (!snapshot) {
     return (
       <div className="app-shell">
-        <div className="swiss-grid-backdrop" aria-hidden="true" />
+        <div className="blueprint-grain" aria-hidden="true" />
         <div className="page-wrap focused" style={{ minHeight: '100dvh', justifyContent: 'center', textAlign: 'center' }}>
           <p className="mono" style={{ color: 'var(--ink-secondary)', fontSize: 12.5, letterSpacing: '0.08em' }}>
             INITIALISING PAYGUARD CONSOLE…
@@ -567,70 +589,59 @@ export function App() {
     ? 'alert'
     : 'calm'
 
+  const derivedProfile =
+    snapshot.runtime?.profile ||
+    (snapshot.signer_mode === 'serial'
+      ? monitor?.port
+        ? 'hardware'
+        : 'hybrid'
+      : monitor?.port
+      ? 'hybrid'
+      : 'software')
+
+  const openLabTab = (target: LabTab) => {
+    setNav('lab')
+    setLabTab(target)
+  }
+
   return (
     <MotionConfig reducedMotion="user">
       <div className={`app-shell mood-${shellMood}`}>
-        <div className="swiss-grid-backdrop" aria-hidden="true" />
-        <div className="swiss-paper-grain" aria-hidden="true" />
+        <div className="blueprint-grain" aria-hidden="true" />
 
+        {/* ---------- Top Architectural Masthead (AXIOMATICA reference) ---------- */}
         <header className="topbar">
           <div className="topbar-inner">
             <motion.button type="button" whileTap={{ scale: 0.98 }} className="brand" onClick={resetToStart}>
-              <span className={`brand-mark tone-${shieldTone}`}>
-                <ShieldCheck size={16} strokeWidth={2.2} />
-              </span>
+              <TensegrityMark tone={shieldTone} />
               <span className="brand-copy">
-                <span className="brand-name">PayGuard</span>
-                <span className="brand-sub mono">PG2 / OFFLINE</span>
+                <span className="brand-name">PAYGUARD</span>
+                <span className="brand-sub mono">PAYMENTS IN BALANCE</span>
               </span>
             </motion.button>
 
-            <nav className="nav-tabs" aria-label="Primary navigation">
-              {(
-                [
-                  ['home', 'Home'],
-                  ['activity', 'Activity'],
-                  ['lab', 'Safety Lab'],
-                ] as [NavTab, string][]
-              ).map(([id, label], idx) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={`nav-tab ${nav === id ? 'active' : ''}`}
-                  onClick={() => setNav(id)}
-                >
-                  {nav === id && (
-                    <motion.span
-                      layoutId="pg-nav-ink"
-                      className="nav-tab-thumb"
-                      transition={{ type: 'spring', stiffness: 520, damping: 38 }}
-                    />
-                  )}
-                  <span className="nav-tab-label">
-                    <span className="nav-tab-idx mono" aria-hidden="true">0{idx + 1}</span>
-                    {label}
-                  </span>
-                </button>
-              ))}
-            </nav>
-
-            <div className="topbar-right">
-              <div className="balance-readout" aria-label="Simulated balance">
-                <span className="balance-label mono">BALANCE</span>
-                <span className="balance-value">
-                  <NumberTicker paise={snapshot.policy.balance_paise} trimZero />
-                </span>
-              </div>
-
+            <div className="topbar-meta mono">
+              <span className="topbar-feed">
+                <span className={`feed-dot ${snapshot.policy.stopped ? 'bad' : 'ok live-pulse'}`} aria-hidden="true" />
+                {snapshot.policy.stopped ? 'STOP LATCHED' : 'DATA FEED'}
+              </span>
+              <span className="topbar-doc">
+                <span className="doc-hex" aria-hidden="true" />
+                PG2 / {derivedProfile.toUpperCase()}
+              </span>
+              <span className="topbar-bal-chip" aria-label="Simulated balance">
+                <NumberTicker paise={snapshot.policy.balance_paise} trimZero />
+              </span>
               <motion.button
                 type="button"
-                whileTap={{ y: 1.5 }}
+                whileTap={{ y: 1 }}
                 className="btn-stop"
                 disabled={!isOwner}
                 onClick={handleStop}
               >
-                <Square size={8} fill="currentColor" stroke="none" aria-hidden="true" />
-                Stop
+                <Square size={7} fill="currentColor" stroke="none" aria-hidden="true" />
+                <span>Stop</span>
+                <ButtonCableGlyph variant="dark" />
               </motion.button>
             </div>
           </div>
@@ -638,48 +649,111 @@ export function App() {
           <ScrollProgressRule />
         </header>
 
-        <SwissTelemetryTape snapshot={snapshot} monitor={monitor} nowSec={nowSec} />
+        {/* ---------- 3-Column Tensegrity Drafting Console ---------- */}
+        <div className="console-shell">
+          {/* LEFT STRUCTURAL RAIL: Vertical Nav + System Status Sparkline */}
+          <aside className="rail-left" aria-label="Workspace navigation and status">
+            <nav className="rail-nav" aria-label="Primary navigation">
+              {(
+                [
+                  ['home', 'Home'],
+                  ['activity', 'Activity'],
+                  ['lab', 'Safety Lab'],
+                ] as [NavTab, string][]
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`rail-nav-btn ${nav === id ? 'active' : ''}`}
+                  onClick={() => setNav(id)}
+                >
+                  <span className="rail-pointer" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </nav>
 
-        <main className={`page-wrap ${nav === 'home' && step === 4 ? 'focused' : ''}`}>
-          {stopUnconfirmed && (
-            <div className="banner bad" role="alert">
-              <span><strong>Stop unconfirmed.</strong> Press the physical Stop button on your PayGuard Key.</span>
-            </div>
-          )}
-
-          <AnimatePresence>
-            {snapshot.policy.stopped && (
-              <motion.div
-                key="stop-banner"
-                className="banner bad stop-hazard"
-                role="alert"
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.22, ease: SWISS_EASE }}
-              >
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <strong>All spending is paused.</strong>
-                  <span style={{ fontSize: 13 }}>Previous permissions were cancelled and cannot restart on their own.</span>
+            <div className="rail-subnav mono" aria-hidden="true">
+              {stepperLabels.map((s) => (
+                <div key={s.num} className={`rail-stage-item ${nav === 'home' && step === s.num ? 'active' : nav === 'home' && s.num < step ? 'done' : ''}`}>
+                  <span>{s.idx}</span>
+                  <span>{s.label.toUpperCase()}</span>
                 </div>
-                {isOwner && (
-                  snapshot.device.state === 'recovery' ? (
-                    snapshot.device.mode === 'simulator' ? (
-                      <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => handleSimAction('recover_hold')}>
-                        Hold to confirm recovery
-                      </button>
-                    ) : (
-                      <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>HOLD DETAILS ON USB KEY (2S)</span>
-                    )
-                  ) : (
-                    <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={handleResume}>
-                      Resume spending
-                    </button>
-                  )
-                )}
-              </motion.div>
+              ))}
+            </div>
+
+            <div className="chamfer-card rail-status-card">
+              <div className="rail-card-head mono">
+                <span>SYSTEM STATUS</span>
+                <span className={`rail-state-word ${snapshot.policy.stopped ? 'bad' : 'ok'}`}>
+                  {snapshot.policy.stopped ? 'HALTED' : 'NOMINAL'}
+                </span>
+              </div>
+
+              <SystemSparkline transactions={snapshot.transactions} height={42} />
+
+              <dl className="rail-kv mono">
+                <div>
+                  <dt>BALANCE</dt>
+                  <dd className="is-red">{formatInr(snapshot.policy.balance_paise, true)}</dd>
+                </div>
+                <div>
+                  <dt>SPENT</dt>
+                  <dd className="is-red">{formatInr(snapshot.invariant.ledger_debit_sum_paise, true)}</dd>
+                </div>
+                <div>
+                  <dt>POLICY</dt>
+                  <dd>v{snapshot.policy.policy_version} / G{snapshot.policy.auth_generation}</dd>
+                </div>
+                <div>
+                  <dt>MODE</dt>
+                  <dd className="is-red">{derivedProfile.toUpperCase()}</dd>
+                </div>
+              </dl>
+            </div>
+          </aside>
+
+          {/* CENTER DRAFTING STAGE */}
+          <main className="console-center">
+            {stopUnconfirmed && (
+              <div className="banner bad" role="alert">
+                <span><strong>Stop unconfirmed.</strong> Press the physical Stop button on your PayGuard Key.</span>
+              </div>
             )}
-          </AnimatePresence>
+
+            <AnimatePresence>
+              {snapshot.policy.stopped && (
+                <motion.div
+                  key="stop-banner"
+                  className="banner bad stop-hazard"
+                  role="alert"
+                  initial={{ opacity: 0, y: -8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  transition={{ duration: 0.22, ease: SWISS_EASE }}
+                >
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <strong>All spending is paused.</strong>
+                    <span style={{ fontSize: 13 }}>Previous permissions were cancelled and cannot restart on their own.</span>
+                  </div>
+                  {isOwner && (
+                    snapshot.device.state === 'recovery' ? (
+                      snapshot.device.mode === 'simulator' ? (
+                        <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => handleSimAction('recover_hold')}>
+                          Hold to confirm recovery
+                        </button>
+                      ) : (
+                        <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>HOLD DETAILS ON USB KEY (2S)</span>
+                      )
+                    ) : (
+                      <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={handleResume}>
+                        Resume spending
+                      </button>
+                    )
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
 
           {!snapshot.policy.stopped && !snapshot.device.display_verified && (
             <div className="banner warn" role="alert">
@@ -740,40 +814,63 @@ export function App() {
                   })}
                 </div>
 
-                {/* -------- STEP 01: ASK -------- */}
+                {/* -------- STEP 01: ASK (AXIOMATICA HERO + TENSEGRITY COLUMN) -------- */}
                 {step === 1 && (
                   <div className="section-stack">
-                    <section className="hero-swiss-grid">
+                    <section className="hero-tensegrity">
                       <div className="hero-left">
-                        <div className="header-meta-row mono">
-                          <span className="context-line">
-                            <span className={`status-dot ${isKeyHealthy ? 'ok live-pulse' : snapshot.policy.stopped ? 'bad' : 'warn'}`} aria-hidden="true" />
-                            {snapshot.signer_mode === 'simulator' ? 'Practice Key' : 'USB PayGuard Key'}, simulated funds
-                          </span>
-                          <span>STAGE 01 / 04</span>
+                        <div className="hero-eyebrow mono">
+                          <span className={`feed-dot ${isKeyHealthy ? 'ok live-pulse' : snapshot.policy.stopped ? 'bad' : 'warn'}`} aria-hidden="true" />
+                          <span>ACTIVE SYSTEM · {snapshot.signer_mode === 'simulator' ? 'PRACTICE KEY' : 'USB PG2 KEY'}</span>
                         </div>
 
                         <SwissHeadline
                           text="Tell your assistant what to buy."
-                          lines={['Tell your assistant', 'what to buy.']}
-                          className="page-title"
+                          lines={['Tell your', 'assistant', 'what to buy.']}
+                          className="hero-display-title"
                         />
 
-                        <p className="page-sub">
+                        <p className="hero-sub">
                           A chat prompt never spends money. Funds only move after you approve the rules on your Key.
                         </p>
-                      </div>
 
-                      <div className="hero-monogram" aria-hidden="true">
-                        <span className="hero-fig-label mono">SPEC / LIMIT</span>
-                        <span className="hero-giant-index mono">01</span>
-                        <div className="hero-axis-bars">
-                          <span style={{ height: '38%' }} />
-                          <span style={{ height: '62%' }} />
-                          <span style={{ height: '94%' }} className="is-accent" />
-                          <span style={{ height: '54%' }} />
+                        <div className="hero-cta-row">
+                          <MagneticButton
+                            type="button"
+                            className="btn btn-primary hero-primary-cta"
+                            disabled={busy || !isOwner || !prompt.trim()}
+                            onClick={handleContinueFromAsk}
+                          >
+                            <span>{busy ? 'Preparing…' : 'Continue'}</span>
+                            <ButtonCableGlyph variant="dark" />
+                          </MagneticButton>
+
+                          <button
+                            type="button"
+                            className="btn btn-ghost hero-secondary-cta"
+                            onClick={() => openLabTab('device')}
+                          >
+                            <ButtonCableGlyph variant="light" />
+                            <span>Inspect mode &amp; Key</span>
+                          </button>
+                        </div>
+
+                        <div className="hero-trust-row mono" aria-hidden="true">
+                          <span>ED25519</span>
+                          <span>PG2 PROTOCOL</span>
+                          <span>OFFLINE SQLITE</span>
+                          <span>ZERO SILENT FALLBACK</span>
                         </div>
                       </div>
+
+                      <TensegrityTrustColumn
+                        step={step}
+                        stopped={snapshot.policy.stopped}
+                        balancePaise={snapshot.policy.balance_paise}
+                        capLabel={consentMode === 'EXACT' ? 'EXACT QUOTE' : inclusiveLimit ? '≤ ₹800.00' : '< ₹800.00'}
+                        sellerLabel="REDBUS_DEMO"
+                        signerLabel={snapshot.signer_mode === 'simulator' ? 'SIM ENCLAVE' : 'USB KEY'}
+                      />
                     </section>
 
                     <SecurityPipelineDiagram mode={consentMode} healthy={isKeyHealthy} />
@@ -841,16 +938,6 @@ export function App() {
                               </button>
                             ))}
                           </div>
-
-                          <MagneticButton
-                            type="button"
-                            className="btn btn-primary composer-footer-btn"
-                            disabled={busy || !isOwner || !prompt.trim()}
-                            onClick={handleContinueFromAsk}
-                          >
-                            <span>{busy ? 'Preparing…' : 'Continue'}</span>
-                            <ArrowRight size={15} aria-hidden="true" />
-                          </MagneticButton>
                         </div>
                       </PanelCard>
 
@@ -1524,6 +1611,8 @@ export function App() {
                   snapshot={snapshot}
                   isOwner={isOwner}
                   busy={busy}
+                  requestedTab={labTab}
+                  onTabChange={setLabTab}
                   onRefresh={loadSnapshot}
                   onSelectTx={(t) => setDrawerTx(t)}
                   onResume={handleResume}
@@ -1541,11 +1630,183 @@ export function App() {
               await loadSnapshot()
             }}
           />
-        </main>
+          </main>
+
+          {/* RIGHT TELEMETRY RAIL: Live Metrics + System Navigation Tile Grid */}
+          <aside className="rail-right" aria-label="Live metrics and quick controls">
+            <div className="chamfer-card rail-metrics-card">
+              <div className="rail-metrics-head mono">
+                <span className="rail-dot-label">
+                  <span className={`tiny-dot ${snapshot.policy.stopped ? 'bad' : 'ok'}`} aria-hidden="true" />
+                  LIVE METRICS
+                </span>
+                <span>—</span>
+              </div>
+
+              <div className="rail-node-id mono">
+                {snapshot.policy.stopped ? 'STATE_HALTED' : `NODE_${derivedProfile.toUpperCase()}`}
+              </div>
+
+              <div className="rail-metric-stack">
+                <div>
+                  <span className="rail-metric-k mono">BALANCE</span>
+                  <span className="rail-metric-v mono">{formatInr(snapshot.policy.balance_paise, true)}</span>
+                </div>
+                <div>
+                  <span className="rail-metric-k mono">SPENDING CAP</span>
+                  <span className="rail-metric-v mono">{previewLimitLabel}</span>
+                </div>
+                <div>
+                  <span className="rail-metric-k mono">DAILY SPENT</span>
+                  <span className="rail-metric-v mono">{formatInr(snapshot.policy.spent_today_ist_paise, true)}</span>
+                </div>
+                <div>
+                  <span className="rail-metric-k mono">KEY STATUS</span>
+                  <span className="rail-metric-v mono">
+                    {snapshot.policy.stopped ? 'PAUSED' : isKeyHealthy ? 'NOMINAL' : 'CHECK KEY'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rail-divider" />
+
+              <div className="rail-phase-row">
+                <div>
+                  <span className="rail-metric-k mono">CYCLE PHASE</span>
+                  <span className="rail-phase-val mono">
+                    {nav === 'home' ? `STAGE 0${step}` : nav.toUpperCase()}
+                  </span>
+                </div>
+                <SystemSparkline transactions={snapshot.transactions} height={32} />
+              </div>
+
+              <div className="rail-action-stack">
+                <button
+                  type="button"
+                  className="chamfer-btn-dark"
+                  onClick={() => openLabTab('device')}
+                >
+                  <span>CONFIGURE MODE</span>
+                  <ButtonCableGlyph variant="dark" />
+                </button>
+                <button
+                  type="button"
+                  className="chamfer-btn-light"
+                  onClick={() => openLabTab('verify')}
+                >
+                  <ButtonCableGlyph variant="light" />
+                  <span>VERIFY RECEIPT</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="chamfer-card rail-navgrid-card">
+              <div className="rail-metrics-head mono">
+                <span className="rail-dot-label">
+                  <span className="tiny-dot ok" aria-hidden="true" />
+                  SYSTEM NAVIGATION
+                </span>
+              </div>
+
+              <div className="rail-tile-grid">
+                <button
+                  type="button"
+                  aria-label="Open overview"
+                  className={`rail-tile ${nav === 'home' ? 'active' : ''}`}
+                  onClick={() => setNav('home')}
+                >
+                  <Hexagon size={17} strokeWidth={1.6} aria-hidden="true" />
+                  <span className="mono">OVERVIEW</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Open activity ledger"
+                  className={`rail-tile ${nav === 'activity' ? 'active' : ''}`}
+                  onClick={() => setNav('activity')}
+                >
+                  <Activity size={17} strokeWidth={1.6} aria-hidden="true" />
+                  <span className="mono">LEDGER</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Open safety lab defenses"
+                  className={`rail-tile ${nav === 'lab' && labTab === 'defenses' ? 'active' : ''}`}
+                  onClick={() => openLabTab('defenses')}
+                >
+                  <Crosshair size={17} strokeWidth={1.6} aria-hidden="true" />
+                  <span className="mono">DEFENSES</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Open key and device panel"
+                  className={`rail-tile ${nav === 'lab' && labTab === 'device' ? 'active' : ''}`}
+                  onClick={() => openLabTab('device')}
+                >
+                  <Cpu size={17} strokeWidth={1.6} aria-hidden="true" />
+                  <span className="mono">DEVICE</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Open receipt verifier"
+                  className={`rail-tile ${nav === 'lab' && labTab === 'verify' ? 'active' : ''}`}
+                  onClick={() => openLabTab('verify')}
+                >
+                  <FileCheck2 size={17} strokeWidth={1.6} aria-hidden="true" />
+                  <span className="mono">VERIFY</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Open spending rules"
+                  className={`rail-tile ${nav === 'lab' && labTab === 'rules' ? 'active' : ''}`}
+                  onClick={() => openLabTab('rules')}
+                >
+                  <Sliders size={17} strokeWidth={1.6} aria-hidden="true" />
+                  <span className="mono">RULES</span>
+                </button>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        {/* ---------- Bottom 4-Column Engineering Strip (AXIOMATICA reference) ---------- */}
+        <section className="engineering-strip" aria-label="PayGuard architecture overview">
+          <div className="eng-cell">
+            <div className="eng-text">
+              <span className="eng-kicker mono">— PROTOCOL</span>
+              <h3 className="eng-title">PG2 BOUNDARY</h3>
+              <p className="eng-copy">Hardware-signed Ed25519 grants enforcing seller, route, and cap rules.</p>
+            </div>
+            <MiniStrutDiagram />
+          </div>
+          <button type="button" className="eng-cell eng-cell-btn" onClick={() => openLabTab('defenses')}>
+            <div className="eng-text">
+              <span className="eng-kicker mono">— SYSTEM IN MOTION</span>
+              <h3 className="eng-title">SEE THE CYCLE</h3>
+              <p className="eng-copy">Run 12 live attack vectors including 20-way race and fee overrun checks.</p>
+            </div>
+            <MiniCycleDial />
+          </button>
+          <button type="button" className="eng-cell eng-cell-btn" onClick={() => openLabTab('device')}>
+            <div className="eng-text">
+              <span className="eng-kicker mono">— DUAL-MODE</span>
+              <h3 className="eng-title">SW OR USB KEY</h3>
+              <p className="eng-copy">Switch cleanly between simulator, hybrid, or dual ESP32 hardware rigs.</p>
+            </div>
+            <MiniCrossJunction />
+          </button>
+          <button type="button" className="eng-cell eng-cell-btn" onClick={() => openLabTab('verify')}>
+            <div className="eng-text">
+              <span className="eng-kicker mono">— VERIFICATION</span>
+              <h3 className="eng-title">OFFLINE PROOF</h3>
+              <p className="eng-copy">Audit hash-chained receipts and detect even a single ₹1 alteration.</p>
+            </div>
+            <MiniTowerGrid />
+          </button>
+        </section>
 
         <footer className="footer-note mono">
           <span>Simulated funds and demo sellers only. Key: {snapshot.signer_mode === 'simulator' ? 'Practice Key (Simulator)' : 'USB PayGuard Key'}. Works offline.</span>
-          <span>HYPERSTACK LIGHT · PG2</span>
+          <span>TENSEGRITY PG2 · DRAFTING CONSOLE</span>
         </footer>
 
         <CoordinateTracker />
