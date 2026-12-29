@@ -398,7 +398,7 @@ export function LockShutStamp({ mode }: { mode: 'LIMIT' | 'EXACT' }) {
             cx="44"
             cy="44"
             r="39"
-            stroke="#5ef2b6"
+            stroke="#14f09b"
             strokeOpacity="0.45"
             strokeWidth="1"
             strokeDasharray="4 4"
@@ -413,7 +413,7 @@ export function LockShutStamp({ mode }: { mode: 'LIMIT' | 'EXACT' }) {
               cx="44"
               cy="44"
               r="30"
-              stroke="#5ef2b6"
+              stroke="#14f09b"
               strokeWidth="1.5"
               initial={{ scale: 0.8, opacity: 0.9 }}
               animate={{ scale: 1.32, opacity: 0 }}
@@ -426,8 +426,8 @@ export function LockShutStamp({ mode }: { mode: 'LIMIT' | 'EXACT' }) {
             cx="44"
             cy="44"
             r="28"
-            fill="rgba(44, 224, 155, 0.14)"
-            stroke="#5ef2b6"
+            fill="rgba(20, 240, 155, 0.14)"
+            stroke="#14f09b"
             strokeWidth="1.8"
             initial={reduce ? { pathLength: 1 } : { pathLength: 0 }}
             animate={{ pathLength: 1 }}
@@ -436,20 +436,20 @@ export function LockShutStamp({ mode }: { mode: 'LIMIT' | 'EXACT' }) {
           {/* Snapping mechanical shackle */}
           <motion.path
             d="M35 41v-6a9 9 0 0 1 18 0v6"
-            stroke="#99f6e4"
+            stroke="#e4cdfa"
             strokeWidth="2.8"
-            strokeLinecap="square"
+            strokeLinecap="round"
             initial={reduce ? { y: 0 } : { y: -7 }}
             animate={{ y: 0 }}
             transition={{ delay: 0.08, type: 'spring', stiffness: 520, damping: 20 }}
           />
-          <rect x="30" y="41" width="28" height="20" fill="#00704a" stroke="#5ef2b6" strokeWidth="1.6" />
+          <rect x="30" y="41" width="28" height="20" rx="4" fill="#047857" stroke="#14f09b" strokeWidth="1.6" />
           <motion.path
             d="M38 51l4 4 8-8.5"
-            stroke="#f4f3ee"
+            stroke="#ffffff"
             strokeWidth="2.6"
-            strokeLinecap="square"
-            strokeLinejoin="miter"
+            strokeLinecap="round"
+            strokeLinejoin="round"
             initial={reduce ? { pathLength: 1 } : { pathLength: 0 }}
             animate={{ pathLength: 1 }}
             transition={{ delay: 0.18, duration: 0.24, ease: SWISS_EASE }}
@@ -587,7 +587,7 @@ export function RaceResultGrid({
         <span className="mono">
           <strong style={{ color: 'var(--verified)' }}>{paidCount} WON</strong>
           {' / '}
-          <strong style={{ color: 'var(--accent)' }}>{count - paidCount} BLOCKED</strong>
+          <strong style={{ color: 'var(--danger)' }}>{count - paidCount} BLOCKED</strong>
         </span>
       </div>
 

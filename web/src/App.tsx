@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ArrowRight, Check, Contrast, ShieldCheck, Square, X } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Check, ShieldCheck, Square, X } from 'lucide-react'
 import { api, ApiError, setCsrfToken } from './api'
 import { NumberTicker, PanelCard, PermissionPreviewCard } from './components/MagicPrimitives'
 import { MonitorConsoleSection } from './components/MonitorConsoleSection'
@@ -32,7 +32,6 @@ import type { DashboardSnapshot, MonitorStatus, Offer, Permission, TaskDraft, Tr
 
 type NavTab = 'home' | 'activity' | 'lab'
 type Step = 1 | 2 | 3 | 4
-type ThemeMode = 'paper' | 'ink'
 
 const DEFAULT_PROMPT = 'Book one bus ticket from Chennai to Bengaluru tomorrow for under ₹800.'
 const SWISS_EASE = [0.16, 1, 0.3, 1] as const
@@ -45,15 +44,6 @@ const STAGE_TRANSITION = {
 }
 
 export function App() {
-  const [theme, setTheme] = useState<ThemeMode>(() => {
-    try {
-      const saved = window.localStorage.getItem('pg_theme')
-      return saved === 'ink' ? 'ink' : 'paper'
-    } catch {
-      return 'paper'
-    }
-  })
-
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null)
   const [monitor, setMonitor] = useState<MonitorStatus | null>(null)
   const [role, setRole] = useState<string>('owner')
@@ -92,13 +82,13 @@ export function App() {
   }, [nav, step])
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme
+    document.documentElement.dataset.theme = 'light'
     try {
-      window.localStorage.setItem('pg_theme', theme)
+      window.localStorage.setItem('pg_theme', 'light')
     } catch {
       // ignore storage errors
     }
-  }, [theme])
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -625,17 +615,6 @@ export function App() {
             </nav>
 
             <div className="topbar-right">
-              <button
-                type="button"
-                className="theme-toggle mono"
-                aria-label={`Switch to ${theme === 'paper' ? 'dark ink' : 'light paper'} theme`}
-                onClick={() => setTheme((t) => (t === 'paper' ? 'ink' : 'paper'))}
-                title="Toggle Swiss Paper / Obsidian Ink polarity"
-              >
-                <Contrast size={13} strokeWidth={2} aria-hidden="true" />
-                <span>{theme === 'paper' ? 'PAPER' : 'INK'}</span>
-              </button>
-
               <div className="balance-readout" aria-label="Simulated balance">
                 <span className="balance-label mono">BALANCE</span>
                 <span className="balance-value">
@@ -1566,7 +1545,7 @@ export function App() {
 
         <footer className="footer-note mono">
           <span>Simulated funds and demo sellers only. Key: {snapshot.signer_mode === 'simulator' ? 'Practice Key (Simulator)' : 'USB PayGuard Key'}. Works offline.</span>
-          <span>SWISS PG2 · {theme.toUpperCase()} MODE</span>
+          <span>HYPERSTACK LIGHT · PG2</span>
         </footer>
 
         <CoordinateTracker />
