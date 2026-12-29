@@ -90,9 +90,9 @@ export function ProofDrawer({ tx, permission, demoMode, isOwner, onClose, onAfte
         exit={{ x: 64, opacity: 0 }}
         transition={{ type: 'spring', stiffness: 420, damping: 36 }}
       >
-        <div className="drawer-kicker mono">
-          <span>DOSSIER / {tx.tx_id}</span>
-          <span>{paid ? 'SETTLED' : 'DEFLECTED'}</span>
+        <div className="drawer-kicker">
+          <span className="mono">{tx.tx_id}</span>
+          <span className={`badge ${paid ? 'ok' : 'bad'}`}>{paid ? 'Settled' : 'Deflected'}</span>
         </div>
 
         <div className="row-between">

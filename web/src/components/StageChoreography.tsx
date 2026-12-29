@@ -40,9 +40,9 @@ export function SecurityPipelineDiagram({
       aria-label="Payment flow: Chat request to rule parser, held at your Hardware Key gate before any settlement"
     >
       <div className="pipe-header-strip">
-        <span className="mono">FIG. 01 — AUTHORISATION BOUNDARY</span>
-        <span className={`mono pipe-status-tag ${healthy ? 'ok' : 'bad'}`}>
-          {healthy ? (mode === 'EXACT' ? 'MODE: EXACT QUOTE' : 'MODE: BOUNDED CAP') : 'STATE: HALTED'}
+        <span className="pipe-strip-title">How PayGuard protects your balance</span>
+        <span className={`badge ${healthy ? 'accent-soft' : 'bad'}`}>
+          {healthy ? (mode === 'EXACT' ? 'Exact quote mode' : 'Spending cap mode') : 'Emergency stop active'}
         </span>
       </div>
 
@@ -146,10 +146,10 @@ export function SecurityPipelineDiagram({
         </div>
       </div>
 
-      <div className="pipe-footer-strip mono">
-        <span>UNTRUSTED PROMPT PATH ───►</span>
+      <div className="pipe-footer-strip">
+        <span>AI prompt stays untrusted until signed</span>
         <span className={healthy ? 'pipe-hold-text' : 'pipe-halt-text'}>
-          {healthy ? '‖ HARDWARE SIGNATURE REQUIRED' : '× EMERGENCY STOP ACTIVE'}
+          {healthy ? 'Hardware signature required before payment' : 'Emergency stop active'}
         </span>
       </div>
     </div>
@@ -226,70 +226,45 @@ export function RouteCoachArc({ origin, destination }: { origin: string; destina
     <div className="route-line-wrap" aria-label={`Route from ${origin} to ${destination}`}>
       <div className="route-station">
         <span className="route-city-tag">{origin}</span>
-        <span className="route-coord mono">13.08°N</span>
       </div>
 
-      <svg className="route-arc-svg" viewBox="0 0 160 44" fill="none" aria-hidden="true">
-        {/* Blueprint baseline + ticks */}
-        <line x1="10" y1="30" x2="150" y2="30" stroke="currentColor" strokeOpacity="0.16" strokeWidth="1" />
-        {[10, 38, 66, 94, 122, 150].map((x) => (
-          <line key={x} x1={x} y1="27" x2={x} y2="33" stroke="currentColor" strokeOpacity="0.26" strokeWidth="1" />
-        ))}
-        {/* Dashed reference arc */}
+      <svg className="route-arc-svg" viewBox="0 0 160 40" fill="none" aria-hidden="true">
+        <line x1="10" y1="26" x2="150" y2="26" stroke="currentColor" strokeOpacity="0.14" strokeWidth="1.2" />
         <path
-          d="M10 30 Q80 -2 150 30"
+          d="M10 26 Q80 -2 150 26"
           stroke="currentColor"
-          strokeOpacity="0.22"
+          strokeOpacity="0.16"
           strokeWidth="1.25"
           strokeDasharray="3 3"
         />
-        {/* Active animated drawn arc */}
         <motion.path
-          d="M10 30 Q80 -2 150 30"
+          d="M10 26 Q80 -2 150 26"
           stroke="var(--accent)"
           strokeWidth="2"
-          strokeLinecap="square"
+          strokeLinecap="round"
           initial={reduce ? { pathLength: 1 } : { pathLength: 0 }}
           animate={{ pathLength: 1 }}
-          transition={{ duration: 0.72, ease: SWISS_EASE }}
+          transition={{ duration: 0.65, ease: SWISS_EASE }}
         />
-        {/* Origin square node */}
-        <rect x="6" y="26" width="8" height="8" fill="var(--ink)" />
-        {/* Arrival node + pulse */}
-        <motion.rect
-          x="146"
-          y="26"
-          width="8"
-          height="8"
+        <circle cx="10" cy="26" r="4" fill="var(--ink)" />
+        <motion.circle
+          cx="150"
+          cy="26"
+          r="4"
           fill="var(--accent)"
           initial={reduce ? { scale: 1 } : { scale: 0 }}
           animate={{ scale: 1 }}
-          transition={{ delay: 0.52, type: 'spring', stiffness: 460, damping: 24 }}
+          transition={{ delay: 0.45, type: 'spring', stiffness: 460, damping: 24 }}
         />
         {!reduce && (
-          <motion.circle
-            cx="150"
-            cy="30"
-            r="9"
-            stroke="var(--accent)"
-            strokeWidth="1"
-            fill="none"
-            initial={{ scale: 0.7, opacity: 0.8 }}
-            animate={{ scale: 1.9, opacity: 0 }}
-            transition={{ duration: 1.8, repeat: Infinity, repeatDelay: 0.8, ease: 'easeOut' }}
-          />
-        )}
-        {/* Moving transit marker along the curve */}
-        {!reduce && (
-          <circle r="3.2" fill="var(--verified)" stroke="var(--surface)" strokeWidth="1.4">
-            <animateMotion dur="2.6s" begin="0.25s" repeatCount="indefinite" path="M10 30 Q80 -2 150 30" />
+          <circle r="3" fill="var(--verified)" stroke="#ffffff" strokeWidth="1.4">
+            <animateMotion dur="2.6s" begin="0.2s" repeatCount="indefinite" path="M10 26 Q80 -2 150 26" />
           </circle>
         )}
       </svg>
 
       <div className="route-station end">
         <span className="route-city-tag dest">{destination}</span>
-        <span className="route-coord mono">12.97°N</span>
       </div>
     </div>
   )
@@ -371,7 +346,7 @@ export function PassKeyBridge({
       <span className={`bridge-arrow ${signed ? 'signed' : ''}`}>
         {signed ? <Check size={13} strokeWidth={2.6} /> : <ArrowRight size={13} strokeWidth={2.2} />}
       </span>
-      <span className="bridge-proto mono">PG2</span>
+      <span className="bridge-proto">Key</span>
     </div>
   )
 }
@@ -398,9 +373,9 @@ export function LockShutStamp({ mode }: { mode: 'LIMIT' | 'EXACT' }) {
             cx="44"
             cy="44"
             r="39"
-            stroke="#c82822"
-            strokeOpacity="0.48"
-            strokeWidth="1"
+            stroke="#34D399"
+            strokeOpacity="0.45"
+            strokeWidth="1.2"
             strokeDasharray="4 4"
             initial={reduce ? { rotate: 0 } : { rotate: -40 }}
             animate={{ rotate: 0 }}
@@ -413,8 +388,8 @@ export function LockShutStamp({ mode }: { mode: 'LIMIT' | 'EXACT' }) {
               cx="44"
               cy="44"
               r="30"
-              stroke="#7fe0b8"
-              strokeWidth="1.2"
+              stroke="#6EE7B7"
+              strokeWidth="1.4"
               initial={{ scale: 0.8, opacity: 0.9 }}
               animate={{ scale: 1.32, opacity: 0 }}
               transition={{ duration: 0.6, ease: 'easeOut' }}
@@ -426,8 +401,8 @@ export function LockShutStamp({ mode }: { mode: 'LIMIT' | 'EXACT' }) {
             cx="44"
             cy="44"
             r="28"
-            fill="rgba(35, 83, 71, 0.24)"
-            stroke="#7fe0b8"
+            fill="rgba(16, 185, 129, 0.22)"
+            stroke="#6EE7B7"
             strokeWidth="1.6"
             initial={reduce ? { pathLength: 1 } : { pathLength: 0 }}
             animate={{ pathLength: 1 }}
@@ -436,20 +411,20 @@ export function LockShutStamp({ mode }: { mode: 'LIMIT' | 'EXACT' }) {
           {/* Snapping mechanical shackle */}
           <motion.path
             d="M35 41v-6a9 9 0 0 1 18 0v6"
-            stroke="#ebe9e3"
+            stroke="#F8FAFC"
             strokeWidth="2.6"
-            strokeLinecap="square"
+            strokeLinecap="round"
             initial={reduce ? { y: 0 } : { y: -7 }}
             animate={{ y: 0 }}
             transition={{ delay: 0.08, type: 'spring', stiffness: 520, damping: 20 }}
           />
-          <rect x="30" y="41" width="28" height="20" fill="#235347" stroke="#7fe0b8" strokeWidth="1.4" />
+          <rect x="30" y="41" width="28" height="20" rx="5" fill="#059669" stroke="#6EE7B7" strokeWidth="1.4" />
           <motion.path
             d="M38 51l4 4 8-8.5"
-            stroke="#f2f0eb"
+            stroke="#FFFFFF"
             strokeWidth="2.4"
-            strokeLinecap="square"
-            strokeLinejoin="miter"
+            strokeLinecap="round"
+            strokeLinejoin="round"
             initial={reduce ? { pathLength: 1 } : { pathLength: 0 }}
             animate={{ pathLength: 1 }}
             transition={{ delay: 0.18, duration: 0.24, ease: SWISS_EASE }}
@@ -457,8 +432,8 @@ export function LockShutStamp({ mode }: { mode: 'LIMIT' | 'EXACT' }) {
         </svg>
       </div>
       <div className="signing-stamp-title">Signed by your Key</div>
-      <div className="signing-stamp-sub mono">
-        {mode === 'EXACT' ? 'LOCKED TO EXACT QUOTE HASH' : 'LOCKED TO SELLER · ROUTE · CAP'}
+      <div className="signing-stamp-sub">
+        {mode === 'EXACT' ? 'Locked to this exact ticket' : 'Locked to seller, route, and limit'}
       </div>
     </motion.div>
   )
@@ -483,9 +458,9 @@ export function SettlementFlowDiagram({
     return (
       <div className="settle-wrap paid" aria-hidden="true">
         <div className="settle-node">
-          <span className="settle-kicker mono">01 / VAULT</span>
+          <span className="settle-kicker">From</span>
           <span className="settle-label">Your balance</span>
-          <span className="settle-sub mono">KEY AUTHORIZED</span>
+          <span className="settle-sub">Approved by Key</span>
         </div>
 
         <div className="settle-track paid">
@@ -493,23 +468,23 @@ export function SettlementFlowDiagram({
             className="settle-bar paid"
             initial={reduce ? { scaleX: 1 } : { scaleX: 0 }}
             animate={{ scaleX: 1 }}
-            transition={{ duration: 0.58, ease: SWISS_EASE }}
+            transition={{ duration: 0.54, ease: SWISS_EASE }}
           />
           <motion.span
-            className="settle-chip paid mono"
-            initial={reduce ? { x: 0, opacity: 1 } : { x: -46, opacity: 0 }}
+            className="settle-chip paid"
+            initial={reduce ? { x: 0, opacity: 1 } : { x: -40, opacity: 0 }}
             animate={{ x: 0, opacity: 1 }}
-            transition={{ duration: 0.5, ease: SWISS_EASE, delay: 0.08 }}
+            transition={{ duration: 0.46, ease: SWISS_EASE, delay: 0.08 }}
           >
             <Check size={12} strokeWidth={2.8} /> {amountLabel}
           </motion.span>
-          <span className="settle-seq mono">SIG OK · CAP OK · 1× DEBIT</span>
+          <span className="settle-seq">Charged once</span>
         </div>
 
         <div className="settle-node end">
-          <span className="settle-kicker mono">02 / MERCHANT</span>
+          <span className="settle-kicker">To</span>
           <span className="settle-label">{sellerName}</span>
-          <span className="settle-sub ok mono">SETTLED ONCE</span>
+          <span className="settle-sub ok">Paid</span>
         </div>
       </div>
     )
@@ -518,45 +493,43 @@ export function SettlementFlowDiagram({
   return (
     <div className="settle-wrap blocked" aria-hidden="true">
       <div className="settle-node">
-        <span className="settle-kicker mono">× ATTACK VECTOR</span>
-        <span className="settle-label">Bad request</span>
-        <span className="settle-sub bad mono">{sellerName}</span>
+        <span className="settle-kicker">Request</span>
+        <span className="settle-label">Unapproved charge</span>
+        <span className="settle-sub bad">{sellerName}</span>
       </div>
 
       <div className="settle-track blocked">
-        {/* Armored hatched Swiss deflection wall */}
         <div className="settle-wall" />
-        {/* Packet fires toward the wall then physically recoils left */}
         <motion.div
           className="settle-strike"
-          initial={reduce ? { x: 0, opacity: 1 } : { x: -58, opacity: 0 }}
+          initial={reduce ? { x: 0, opacity: 1 } : { x: -52, opacity: 0 }}
           animate={
             reduce
               ? { x: 0, opacity: 1 }
               : {
-                  x: [-58, 2, -14, -10],
+                  x: [-52, 2, -12, -8],
                   opacity: [0, 1, 1, 1],
-                  scale: [0.9, 1.12, 0.96, 1],
+                  scale: [0.92, 1.1, 0.96, 1],
                 }
           }
-          transition={{ duration: 0.62, times: [0, 0.42, 0.72, 1], ease: SWISS_EASE }}
+          transition={{ duration: 0.58, times: [0, 0.42, 0.72, 1], ease: SWISS_EASE }}
         >
           <ShieldAlert size={16} strokeWidth={2.2} />
         </motion.div>
         <motion.span
-          className="settle-blocked-tag mono"
+          className="settle-blocked-tag"
           initial={reduce ? { opacity: 1 } : { opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.28, duration: 0.26, ease: SWISS_EASE }}
+          transition={{ delay: 0.25, duration: 0.24, ease: SWISS_EASE }}
         >
-          <X size={11} strokeWidth={2.8} /> ₹0 DEBITED · DEFLECTED
+          <X size={11} strokeWidth={2.8} /> Blocked · ₹0 taken
         </motion.span>
       </div>
 
       <div className="settle-node end">
-        <span className="settle-kicker mono">PROTECTED</span>
-        <span className="settle-label">Your balance</span>
-        <span className="settle-sub ok mono">UNTOUCHED</span>
+        <span className="settle-kicker">Your balance</span>
+        <span className="settle-label">Protected</span>
+        <span className="settle-sub ok">Unchanged</span>
       </div>
     </div>
   )
@@ -585,9 +558,9 @@ export function RaceResultGrid({
       <div className="race-viz-head">
         <span className="mono">{label}</span>
         <span className="mono">
-          <strong style={{ color: 'var(--verified)' }}>{paidCount} WON</strong>
-          {' / '}
-          <strong style={{ color: 'var(--danger)' }}>{count - paidCount} BLOCKED</strong>
+        <span className="mono">{paidCount} allowed</span>
+        {' · '}
+        <span style={{ color: 'var(--danger-text)' }}>{count - paidCount} blocked</span>
         </span>
       </div>
 

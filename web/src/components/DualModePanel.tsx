@@ -217,7 +217,6 @@ export function DualModePanel({ snapshot, isOwner, busy, onRefresh }: DualModePa
       <div className="section-stack" style={{ gap: 18 }}>
         <div className="row-between" style={{ alignItems: 'flex-start' }}>
           <div style={{ flex: 1, minWidth: 220 }}>
-            <div className="lab-kicker mono">DUAL-MODE RUNTIME MATRIX</div>
             <h2 className="panel-title">Operating Mode &amp; Hardware Ports</h2>
             <p className="panel-copy">
               Switch explicitly between Software-Only, Hybrid (1 ESP32), and Hardware-Combined (2 ESP32 boards).

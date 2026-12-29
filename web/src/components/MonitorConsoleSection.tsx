@@ -1,18 +1,9 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import {
-  ChevronLeft,
-  ChevronRight,
-  Cpu,
-  Play,
-  ShieldAlert,
-  Square,
-  Usb,
-} from 'lucide-react'
+import { ChevronLeft, ChevronRight, Cpu, Play, ShieldAlert, Square, Usb } from 'lucide-react'
 import { useState } from 'react'
 import { api } from '../api'
 import { formatIstShort } from '../format'
 import type { MonitorAlert, MonitorStatus } from '../types'
-import { RegistrationMarks } from './SwissChrome'
 
 const SWISS_EASE = [0.16, 1, 0.3, 1] as const
 
@@ -131,13 +122,6 @@ export function MonitorConsoleSection({
       className={`monitor-section ${monitor.stopped ? 'is-stopped' : ''}`}
       aria-label="Hardware Monitoring Console"
     >
-      <RegistrationMarks accent={monitor.stopped} />
-
-      <div className="monitor-index-bar mono">
-        <span>ANNEX §05 — HARDWARE COMPANION</span>
-        <span>ESP32 + 1.96&quot; OLED MIRROR</span>
-      </div>
-
       <div className="monitor-head">
         <div className="monitor-title-group">
           <span className="monitor-title-row">
@@ -340,8 +324,8 @@ export function MonitorConsoleSection({
         </div>
       )}
 
-      <p className="monitor-disclaimer mono">
-        Non-authorising console: ESP32 never approves payments and is not claimed to be tamper-proof or cryptographically secure. Backend stop stays enforced if USB disconnects.
+      <p className="monitor-disclaimer">
+        Non-authorising companion: the ESP32 never approves payments and is not claimed to be tamper-proof. Backend stop stays enforced if USB disconnects.
       </p>
     </section>
   )

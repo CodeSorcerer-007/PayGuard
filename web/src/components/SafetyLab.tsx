@@ -110,13 +110,9 @@ export function SafetyLab({ snapshot, isOwner, busy, requestedTab, onTabChange, 
   return (
     <div className="section-stack">
       <div className="page-header">
-        <div className="header-meta-row mono">
-          <span>§04 — DIAGNOSTIC SUITE</span>
-          <span>12 LIVE ATTACK VECTORS</span>
-        </div>
         <SwissHeadline text="Safety Lab" lines={['Safety Lab']} className="page-title" />
         <p className="page-sub">
-          Run live checks against your rules engine, inspect your Key, verify receipts, or adjust spending limits.
+          Test every protection, check your Key, verify receipts, or adjust spending limits.
         </p>
       </div>
 
@@ -282,9 +278,8 @@ function DefensesPanel({
 
       <section className="lab-group">
         <div className="lab-group-head">
-          <span className="lab-kicker mono">01 / EVERYDAY CHECKS</span>
           <h2>Everyday checks</h2>
-          <p>Runs live signatures and policy checks against your simulated balance.</p>
+          <p>See how PayGuard stops common mistakes and overcharges.</p>
         </div>
         <div className="lab-list">
           {everyday.map((sc, idx) => {
@@ -315,9 +310,8 @@ function DefensesPanel({
 
       <section className="lab-group">
         <div className="lab-group-head">
-          <span className="lab-kicker mono">02 / STRESS & CONCURRENCY</span>
           <h2>Stress and concurrency</h2>
-          <p>Tampered quotes, split charges, and 20 parallel requests.</p>
+          <p>Tampered quotes, split charges, and 20 requests arriving at once.</p>
         </div>
         <div className="lab-list">
           {stress.map((sc, idx) => {
