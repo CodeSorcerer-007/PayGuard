@@ -712,7 +712,7 @@ class SerialSignerTransport(SignerTransport):
             return self._serial_factory(port=self._port, baudrate=self._baud, timeout=0.05)
         import serial  # type: ignore[import-untyped]
 
-        return serial.Serial(
+        ser = serial.Serial(
             port=self._port,
             baudrate=self._baud,
             bytesize=serial.EIGHTBITS,
@@ -721,6 +721,17 @@ class SerialSignerTransport(SignerTransport):
             timeout=0.05,
             write_timeout=0.5,
         )
+        # On Linux/CP2102, opening the port does not always auto-reset an ESP32
+        # whose prior PG2 HELLO session suppressed periodic PG2 READY frames.
+        try:
+            ser.dtr = False
+            ser.rts = True
+            time.sleep(0.1)
+            ser.rts = False
+            ser.reset_input_buffer()
+        except Exception:
+            pass
+        return ser
 
     def _write_frame(self, raw: bytes) -> bool:
         with self._lock:
