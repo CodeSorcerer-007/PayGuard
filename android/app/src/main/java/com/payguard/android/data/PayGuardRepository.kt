@@ -2,6 +2,9 @@ package com.payguard.android.data
 
 import com.payguard.android.model.AuthMeResponse
 import com.payguard.android.model.ChallengeCreatedResponse
+import com.payguard.android.model.CoolingApproveResponse
+import com.payguard.android.model.CoolingListResponse
+import com.payguard.android.model.CoolingPeriod
 import com.payguard.android.model.DashboardSnapshot
 import com.payguard.android.model.HardwarePortsResponse
 import com.payguard.android.model.HealthResponse
@@ -12,12 +15,19 @@ import com.payguard.android.model.Permission
 import com.payguard.android.model.PermissionCreateRequest
 import com.payguard.android.model.PolicyState
 import com.payguard.android.model.PolicyUpdateRequest
+import com.payguard.android.model.RecoveryRunResponse
+import com.payguard.android.model.RecoveryStatus
 import com.payguard.android.model.ResumeResponse
+import com.payguard.android.model.RiskRules
+import com.payguard.android.model.RiskRulesUpdateRequest
 import com.payguard.android.model.RuntimeModeResponse
 import com.payguard.android.model.RuntimeModeUpdateRequest
 import com.payguard.android.model.SimActionResponse
+import com.payguard.android.model.SimulateCrashResponse
+import com.payguard.android.model.SimulateHighRiskResponse
 import com.payguard.android.model.StopResponse
 import com.payguard.android.model.TaskDraft
+import com.payguard.android.model.TimeLockStatus
 import com.payguard.android.model.TransactionRecord
 import com.payguard.android.model.VerifyReport
 import kotlinx.coroutines.flow.Flow
@@ -96,4 +106,17 @@ interface PayGuardRepository {
 
     suspend fun hardwarePorts(): HardwarePortsResponse
     suspend fun setRuntimeMode(request: RuntimeModeUpdateRequest): RuntimeModeResponse
+
+    // Advanced Security Controls: Time Lock (5m), Cooling Period (15m), Recovery Mode
+    suspend fun timelockStatus(): TimeLockStatus
+    suspend fun riskRules(): RiskRules
+    suspend fun updateRiskRules(request: RiskRulesUpdateRequest): RiskRules
+    suspend fun coolingList(): CoolingListResponse
+    suspend fun cancelCooling(coolingId: String, reason: String = "Owner cancelled payment during cooling period."): CoolingPeriod
+    suspend fun approveCooling(coolingId: String, permissionId: String? = null): CoolingApproveResponse
+    suspend fun simulateHighRiskCooling(amountPaise: Long = 150_000L): SimulateHighRiskResponse
+    suspend fun recoveryStatus(): RecoveryStatus
+    suspend fun runRecovery(): RecoveryRunResponse
+    suspend fun resolveReconciliation(txId: String, note: String = "Owner acknowledged and closed without retrying."): TransactionRecord
+    suspend fun simulateCrash(stage: String = "after_debit", autoRecover: Boolean = true, amountPaise: Long = 45_000L): SimulateCrashResponse
 }

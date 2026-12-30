@@ -44,6 +44,7 @@ import com.payguard.android.ui.components.StoppedBanner
 import com.payguard.android.ui.screens.ActivityScreen
 import com.payguard.android.ui.screens.HomeScreen
 import com.payguard.android.ui.screens.SafetyLabScreen
+import com.payguard.android.ui.screens.SecurityControlsScreen
 import com.payguard.android.ui.state.PayGuardViewModel
 import com.payguard.android.ui.theme.PayGuardTheme
 import com.payguard.android.ui.theme.PgCanvas
@@ -51,6 +52,10 @@ import com.payguard.android.ui.theme.PgCanvasStopped
 import com.payguard.android.ui.theme.PgDangerBorder
 import com.payguard.android.ui.theme.PgDangerSoft
 import com.payguard.android.ui.theme.PgDangerText
+import com.payguard.android.ui.theme.PgInk
+import com.payguard.android.ui.theme.PgWarnBorder
+import com.payguard.android.ui.theme.PgWarnSoft
+import com.payguard.android.ui.theme.PgWarnText
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -163,6 +168,57 @@ private fun PayGuardRoot(vm: PayGuardViewModel = viewModel()) {
                     )
                 }
 
+                if (snapshot != null && state.selectedTab != PayGuardTab.SECURITY) {
+                    val activePerm = snapshot.permissions.firstOrNull { it.status == "ACTIVE" && it.expiresAt > state.serverNowSec }
+                    val activeCool = snapshot.coolingPeriods.firstOrNull { it.status == "ACTIVE" && it.endsAt > state.serverNowSec }
+                    val incCount = snapshot.recovery?.incompleteCount ?: 0
+                    if (activeCool != null || activePerm != null || incCount > 0) {
+                        val label: String
+                        val bg: androidx.compose.ui.graphics.Color
+                        val border: androidx.compose.ui.graphics.Color
+                        val fg: androidx.compose.ui.graphics.Color
+                        when {
+                            activeCool != null -> {
+                                val rem = (activeCool.endsAt - state.serverNowSec).coerceAtLeast(0L)
+                                label = "COOLING PERIOD ACTIVE · ${String.format("%02d:%02d", rem / 60, rem % 60)}"
+                                bg = PgWarnSoft; border = PgWarnBorder; fg = PgWarnText
+                            }
+                            activePerm != null -> {
+                                val rem = (activePerm.expiresAt - state.serverNowSec).coerceAtLeast(0L)
+                                label = "TIME LOCK ACTIVE · ${String.format("%02d:%02d", rem / 60, rem % 60)}"
+                                bg = PgWarnSoft; border = PgWarnBorder; fg = PgInk
+                            }
+                            else -> {
+                                label = "RECOVERY MODE · $incCount item(s) awaiting review"
+                                bg = PgDangerSoft; border = PgDangerBorder; fg = PgDangerText
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = bg,
+                            border = BorderStroke(1.dp, border),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(color = fg),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { vm.selectTab(PayGuardTab.SECURITY) }) {
+                                    Text("Open")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (state.isLoading || snapshot == null) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
@@ -199,6 +255,20 @@ private fun PayGuardRoot(vm: PayGuardViewModel = viewModel()) {
                             onSearchChange = vm::updateSearchQuery,
                             onRevokePermission = vm::revokePermission,
                             onOpenProof = vm::openProof,
+                        )
+                        PayGuardTab.SECURITY -> SecurityControlsScreen(
+                            state = state,
+                            snapshot = snapshot,
+                            serverNowSec = state.serverNowSec,
+                            onRevokePermission = vm::revokePermission,
+                            onCancelCooling = vm::cancelCooling,
+                            onApproveCooling = vm::approveCooling,
+                            onSimulateHighRisk = { vm.simulateHighRiskCooling() },
+                            onUpdateRiskRules = vm::updateRiskRules,
+                            onRunRecovery = vm::runRecoveryCheck,
+                            onResolveReconciliation = vm::resolveReconciliation,
+                            onSimulateCrash = vm::simulateCrash,
+                            onRefresh = vm::refreshAll,
                         )
                         PayGuardTab.SAFETY_LAB -> SafetyLabScreen(
                             state = state,

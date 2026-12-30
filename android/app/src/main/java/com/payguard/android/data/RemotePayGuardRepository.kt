@@ -3,6 +3,9 @@ package com.payguard.android.data
 import com.payguard.android.crypto.Ed25519Crypto
 import com.payguard.android.model.AuthMeResponse
 import com.payguard.android.model.ChallengeCreatedResponse
+import com.payguard.android.model.CoolingApproveResponse
+import com.payguard.android.model.CoolingListResponse
+import com.payguard.android.model.CoolingPeriod
 import com.payguard.android.model.DashboardSnapshot
 import com.payguard.android.model.HardwarePortsResponse
 import com.payguard.android.model.HealthResponse
@@ -13,12 +16,19 @@ import com.payguard.android.model.Permission
 import com.payguard.android.model.PermissionCreateRequest
 import com.payguard.android.model.PolicyState
 import com.payguard.android.model.PolicyUpdateRequest
+import com.payguard.android.model.RecoveryRunResponse
+import com.payguard.android.model.RecoveryStatus
 import com.payguard.android.model.ResumeResponse
+import com.payguard.android.model.RiskRules
+import com.payguard.android.model.RiskRulesUpdateRequest
 import com.payguard.android.model.RuntimeModeResponse
 import com.payguard.android.model.RuntimeModeUpdateRequest
 import com.payguard.android.model.SimActionResponse
+import com.payguard.android.model.SimulateCrashResponse
+import com.payguard.android.model.SimulateHighRiskResponse
 import com.payguard.android.model.StopResponse
 import com.payguard.android.model.TaskDraft
+import com.payguard.android.model.TimeLockStatus
 import com.payguard.android.model.TransactionRecord
 import com.payguard.android.model.VerifyReport
 import java.io.IOException
@@ -332,6 +342,53 @@ class RemotePayGuardRepository(
 
     override suspend fun setRuntimeMode(request: RuntimeModeUpdateRequest): RuntimeModeResponse =
         requestJson("POST", "/api/runtime/mode", json.encodeToString(request))
+
+    override suspend fun timelockStatus(): TimeLockStatus =
+        requestJson("GET", "/api/timelock/status")
+
+    override suspend fun riskRules(): RiskRules =
+        requestJson("GET", "/api/risk-rules")
+
+    override suspend fun updateRiskRules(request: RiskRulesUpdateRequest): RiskRules =
+        requestJson("PATCH", "/api/risk-rules", json.encodeToString(request))
+
+    override suspend fun coolingList(): CoolingListResponse =
+        requestJson("GET", "/api/cooling")
+
+    override suspend fun cancelCooling(coolingId: String, reason: String): CoolingPeriod {
+        val payload = buildJsonObject { put("reason", reason) }
+        return requestJson("POST", "/api/cooling/${enc(coolingId)}/cancel", payload.toString())
+    }
+
+    override suspend fun approveCooling(coolingId: String, permissionId: String?): CoolingApproveResponse {
+        val payload = buildJsonObject { permissionId?.let { put("permission_id", it) } }
+        return requestJson("POST", "/api/cooling/${enc(coolingId)}/approve", payload.toString())
+    }
+
+    override suspend fun simulateHighRiskCooling(amountPaise: Long): SimulateHighRiskResponse {
+        val payload = buildJsonObject { put("amount_paise", amountPaise) }
+        return requestJson("POST", "/api/cooling/simulate-high-risk", payload.toString())
+    }
+
+    override suspend fun recoveryStatus(): RecoveryStatus =
+        requestJson("GET", "/api/recovery/status")
+
+    override suspend fun runRecovery(): RecoveryRunResponse =
+        requestJson("POST", "/api/recovery/run", "{}")
+
+    override suspend fun resolveReconciliation(txId: String, note: String): TransactionRecord {
+        val payload = buildJsonObject { put("note", note) }
+        return requestJson("POST", "/api/recovery/${enc(txId)}/resolve", payload.toString())
+    }
+
+    override suspend fun simulateCrash(stage: String, autoRecover: Boolean, amountPaise: Long): SimulateCrashResponse {
+        val payload = buildJsonObject {
+            put("stage", stage)
+            put("auto_recover", autoRecover)
+            put("amount_paise", amountPaise)
+        }
+        return requestJson("POST", "/api/recovery/simulate-crash", payload.toString())
+    }
 
     private fun enc(raw: String): String = URLEncoder.encode(raw, Charsets.UTF_8.name())
 

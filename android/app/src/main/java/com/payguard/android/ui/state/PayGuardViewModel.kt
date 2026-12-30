@@ -16,6 +16,7 @@ import com.payguard.android.model.MonitorDemoResult
 import com.payguard.android.model.MonitorStatus
 import com.payguard.android.model.PermissionCreateRequest
 import com.payguard.android.model.PolicyUpdateRequest
+import com.payguard.android.model.RiskRulesUpdateRequest
 import com.payguard.android.model.RuntimeModeUpdateRequest
 import com.payguard.android.model.SerialPortInfo
 import com.payguard.android.model.TaskDraft
@@ -81,7 +82,10 @@ data class PayGuardUiState(
     val connectionConfig: SavedConnectionConfig = SavedConnectionConfig(),
     val connectedRole: String = "owner",
     val epochSecondsNow: Long = System.currentTimeMillis() / 1000L,
-)
+    val serverClockOffsetSec: Long = 0L,
+) {
+    val serverNowSec: Long get() = epochSecondsNow + serverClockOffsetSec
+}
 
 class PayGuardViewModel(application: Application) : AndroidViewModel(application) {
     private val tokenStore = SecureTokenStore(application)
@@ -188,6 +192,7 @@ class PayGuardViewModel(application: Application) : AndroidViewModel(application
                         lastBalanceDeltaPaise = delta ?: state.lastBalanceDeltaPaise,
                         homeStep = nextStep,
                         labSelectedTxId = state.labSelectedTxId ?: snap.transactions.firstOrNull()?.txId,
+                        serverClockOffsetSec = snap.serverTime - (System.currentTimeMillis() / 1000L),
                     )
                 }
                 if (delta != null && delta != 0L) {
@@ -399,6 +404,115 @@ class PayGuardViewModel(application: Application) : AndroidViewModel(application
                 refreshAll()
             } catch (e: Exception) {
                 handleError(e)
+            }
+        }
+    }
+
+    fun cancelCooling(coolingId: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            try {
+                repo.cancelCooling(coolingId)
+                showToast("Cooling payment cancelled immediately.")
+                refreshAll()
+            } catch (e: Exception) {
+                handleError(e)
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun approveCooling(coolingId: String, permissionId: String?) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            try {
+                val res = repo.approveCooling(coolingId, permissionId)
+                val msg = when (res.transaction.status) {
+                    "PAID" -> "Cooling payment approved & completed after security recheck."
+                    else -> "Blocked (${res.transaction.reasonCode}): ${res.transaction.explanation}"
+                }
+                showToast(msg)
+                refreshAll()
+            } catch (e: Exception) {
+                handleError(e)
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun simulateHighRiskCooling(amountPaise: Long = 150_000L) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            try {
+                val res = repo.simulateHighRiskCooling(amountPaise)
+                showToast("High-risk ${res.transaction.status}: 15-min cooling started.")
+                refreshAll()
+            } catch (e: Exception) {
+                handleError(e)
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun updateRiskRules(req: RiskRulesUpdateRequest) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            try {
+                repo.updateRiskRules(req)
+                showToast("Risk cooling rules saved.")
+                refreshAll()
+            } catch (e: Exception) {
+                handleError(e)
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun runRecoveryCheck() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            try {
+                val res = repo.runRecovery()
+                showToast(res.summary)
+                refreshAll()
+            } catch (e: Exception) {
+                handleError(e)
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun resolveReconciliation(txId: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            try {
+                repo.resolveReconciliation(txId)
+                showToast("$txId closed safely without retrying or debiting.")
+                refreshAll()
+            } catch (e: Exception) {
+                handleError(e)
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun simulateCrash(stage: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            try {
+                val res = repo.simulateCrash(stage = stage, autoRecover = true)
+                showToast("Crash ($stage) on ${res.txId} → ${res.recovery?.summary ?: "pending"}")
+                refreshAll()
+            } catch (e: Exception) {
+                handleError(e)
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }

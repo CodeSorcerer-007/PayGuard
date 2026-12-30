@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react'
 import { api, ApiError, setCsrfToken } from './api'
+import { AdvancedSecurityHub } from './components/AdvancedSecuritySections'
 import { NumberTicker, PanelCard } from './components/MagicPrimitives'
 import { MonitorConsoleSection } from './components/MonitorConsoleSection'
 import { PayGuardMark } from './components/PayGuardBrand'
@@ -42,7 +43,7 @@ import type {
   VerifyReport,
 } from './types'
 
-type NavTab = 'home' | 'activity' | 'lab'
+type NavTab = 'home' | 'activity' | 'security' | 'lab'
 type Step = 1 | 2 | 3 | 4
 
 const DEFAULT_PROMPT = 'Book one bus ticket from Chennai to Bengaluru tomorrow for under ₹800.'
@@ -78,6 +79,7 @@ const STAGE_TRANSITION = {
 function readInitialNav(): NavTab {
   const hash = window.location.hash.replace('#', '').toLowerCase()
   if (hash === 'activity') return 'activity'
+  if (hash === 'security') return 'security'
   if (hash === 'lab') return 'lab'
   return 'home'
 }
@@ -837,6 +839,7 @@ export function App() {
                 [
                   ['home', 'Home'],
                   ['activity', 'Activity'],
+                  ['security', 'Security'],
                   ['lab', 'Safety Lab'],
                 ] as [NavTab, string][]
               ).map(([id, label]) => (
@@ -925,6 +928,29 @@ export function App() {
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
                 <AlertTriangle size={15} /> Check your Key screen before approving. Stop still works anytime.
               </span>
+            </div>
+          )}
+
+          {nav !== 'security' && (snapshot.oled_status || (snapshot.recovery?.incomplete_count ?? 0) > 0) && (
+            <div
+              className={`banner ${
+                snapshot.oled_status?.mode === 'COOLING' || (snapshot.recovery?.incomplete_count ?? 0) > 0
+                  ? 'warn'
+                  : snapshot.oled_status?.mode === 'BLOCKED_EXPIRED'
+                  ? 'bad'
+                  : 'ok'
+              }`}
+              role="status"
+              style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+            >
+              <span className="mono" style={{ fontSize: 12.5 }}>
+                {snapshot.oled_status
+                  ? `${snapshot.oled_status.line1} — ${snapshot.oled_status.line2}`
+                  : `${snapshot.recovery?.incomplete_count} transaction(s) awaiting safe reconciliation`}
+              </span>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setNav('security')}>
+                Open Security Controls
+              </button>
             </div>
           )}
 
@@ -1848,6 +1874,18 @@ export function App() {
                     </PanelCard>
                   </div>
                 </details>
+              </motion.div>
+            )}
+
+            {/* ======================== SECURITY (TIME LOCK, COOLING, RECOVERY) ======================== */}
+            {nav === 'security' && (
+              <motion.div key="nav-security" className="section-stack" {...STAGE_TRANSITION}>
+                <AdvancedSecurityHub
+                  snapshot={snapshot}
+                  serverNowSec={nowSec}
+                  isOwner={isOwner}
+                  onRefresh={loadSnapshot}
+                />
               </motion.div>
             )}
 

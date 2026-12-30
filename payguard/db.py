@@ -82,17 +82,24 @@ def apply_migrations(conn: sqlite3.Connection, clock: Clock) -> list[int]:
         if version in applied:
             continue
         sql_text = path.read_text(encoding="utf-8")
-        # Run each statement cleanly inside a transaction.
-        with immediate_tx(conn):
-            for statement in _split_sql(sql_text):
-                conn.execute(statement)
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                (version, clock.now_ts()),
-            )
-            fk_issues = conn.execute("PRAGMA foreign_key_check").fetchall()
-            if fk_issues:
-                raise RuntimeError(f"Foreign key check failed after migration {version}: {fk_issues}")
+        disable_fks = "pragma:foreign_keys=off" in sql_text.lower()
+        if disable_fks:
+            conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            # Run each statement cleanly inside a transaction.
+            with immediate_tx(conn):
+                for statement in _split_sql(sql_text):
+                    conn.execute(statement)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (version, clock.now_ts()),
+                )
+                fk_issues = conn.execute("PRAGMA foreign_key_check").fetchall()
+                if fk_issues:
+                    raise RuntimeError(f"Foreign key check failed after migration {version}: {fk_issues}")
+        finally:
+            if disable_fks:
+                conn.execute("PRAGMA foreign_keys = ON")
         newly_applied.append(version)
     return newly_applied
 

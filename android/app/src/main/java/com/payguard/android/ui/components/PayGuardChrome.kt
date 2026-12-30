@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LockClock
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
@@ -75,7 +76,8 @@ import com.payguard.android.ui.theme.PgWarnText
 enum class PayGuardTab(val label: String) {
     HOME("Home"),
     ACTIVITY("Activity"),
-    SAFETY_LAB("Safety Lab"),
+    SECURITY("Security"),
+    SAFETY_LAB("Lab"),
 }
 
 enum class BadgeTone { NEUTRAL, BLUE, GREEN, RED, AMBER }
@@ -458,6 +460,7 @@ fun PayGuardBottomBar(
                 val icon = when (tab) {
                     PayGuardTab.HOME -> Icons.Rounded.Home
                     PayGuardTab.ACTIVITY -> Icons.Rounded.History
+                    PayGuardTab.SECURITY -> Icons.Rounded.LockClock
                     PayGuardTab.SAFETY_LAB -> Icons.Rounded.Shield
                 }
                 Surface(
@@ -470,7 +473,7 @@ fun PayGuardBottomBar(
                     shadowElevation = if (isSelected) 1.dp else 0.dp,
                 ) {
                     Row(
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -478,17 +481,18 @@ fun PayGuardBottomBar(
                             imageVector = icon,
                             contentDescription = tab.label,
                             tint = if (isSelected) PgInk else PgInkSecondary,
-                            modifier = Modifier.size(17.dp),
+                            modifier = Modifier.size(15.dp),
                         )
-                        Spacer(Modifier.width(5.dp))
+                        Spacer(Modifier.width(3.dp))
                         Text(
                             text = tab.label,
                             style = MaterialTheme.typography.labelLarge.copy(
                                 color = if (isSelected) PgInk else PgInkSecondary,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                fontSize = 13.sp,
+                                fontSize = 11.5.sp,
                             ),
                             maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }

@@ -7,12 +7,16 @@ import com.payguard.android.crypto.Pg2Protocol
 import com.payguard.android.model.AuthMeResponse
 import com.payguard.android.model.BalanceInvariant
 import com.payguard.android.model.ChallengeCreatedResponse
+import com.payguard.android.model.CoolingApproveResponse
+import com.payguard.android.model.CoolingListResponse
+import com.payguard.android.model.CoolingPeriod
 import com.payguard.android.model.DashboardSnapshot
 import com.payguard.android.model.DecisionStep
 import com.payguard.android.model.DeviceStatus
 import com.payguard.android.model.HardwarePortsResponse
 import com.payguard.android.model.HealthResponse
 import com.payguard.android.model.Humanize
+import com.payguard.android.model.IncompleteTx
 import com.payguard.android.model.Merchant
 import com.payguard.android.model.MonitorAlert
 import com.payguard.android.model.MonitorButtonAction
@@ -21,20 +25,30 @@ import com.payguard.android.model.MonitorStats
 import com.payguard.android.model.MonitorStatus
 import com.payguard.android.model.ObservedEvent
 import com.payguard.android.model.Offer
+import com.payguard.android.model.OledDisplayState
 import com.payguard.android.model.PendingOled
 import com.payguard.android.model.Permission
 import com.payguard.android.model.PermissionCreateRequest
 import com.payguard.android.model.PhysicalInput
 import com.payguard.android.model.PolicyState
 import com.payguard.android.model.PolicyUpdateRequest
+import com.payguard.android.model.RecoveryAuditLog
+import com.payguard.android.model.RecoveryEvent
+import com.payguard.android.model.RecoveryRunResponse
+import com.payguard.android.model.RecoveryStatus
 import com.payguard.android.model.ResumeResponse
+import com.payguard.android.model.RiskRules
+import com.payguard.android.model.RiskRulesUpdateRequest
 import com.payguard.android.model.RuntimeModeResponse
 import com.payguard.android.model.RuntimeModeUpdateRequest
 import com.payguard.android.model.RuntimeStatus
 import com.payguard.android.model.SecurityEvent
 import com.payguard.android.model.SimActionResponse
+import com.payguard.android.model.SimulateCrashResponse
+import com.payguard.android.model.SimulateHighRiskResponse
 import com.payguard.android.model.StopResponse
 import com.payguard.android.model.TaskDraft
+import com.payguard.android.model.TimeLockStatus
 import com.payguard.android.model.TransactionRecord
 import com.payguard.android.model.VerifyReport
 import java.math.BigInteger
@@ -182,6 +196,25 @@ class LocalSandboxRepository(
     private var monitorDeduped = 0
     private var monitorRejected = 0
 
+    // Advanced Security Controls state
+    private var riskRules = RiskRules(
+        enabled = true,
+        coolingDurationSeconds = 900,
+        highAmountThresholdPaise = 120_000L,
+        triggerOnNewSeller = false,
+        triggerOnDailyRatioPct = 0,
+        highRiskSellers = emptyList(),
+        highRiskPurposes = emptyList(),
+        triggerOnUntrustedNote = false,
+        updatedAt = clockFn(),
+    )
+    private val coolingPeriods = ArrayList<CoolingPeriod>()
+    private val recoveryEvents = ArrayList<RecoveryEvent>()
+    private val recoveryAuditLogs = ArrayList<RecoveryAuditLog>()
+    private val uncertainTxIds = HashSet<String>()
+    private var oledOverride: OledDisplayState? = null
+    private var oledOverrideUntil: Long = 0L
+
     init {
         val now = clockFn()
         appendEvent(
@@ -243,9 +276,10 @@ class LocalSandboxRepository(
     }
 
     private fun snapshotLocked(): DashboardSnapshot {
-        expireStalePermissionsLocked(clockFn())
+        val now = clockFn()
+        sweepTimersLocked(now)
         return DashboardSnapshot(
-            serverTime = clockFn(),
+            serverTime = now,
             environment = environment,
             demoMode = true,
             signerMode = "simulator",
@@ -253,13 +287,18 @@ class LocalSandboxRepository(
             ollamaConfigured = false,
             policy = policy,
             device = deviceStatusLocked(),
-            permissions = permissions.asReversed().toList(),
+            permissions = permissions.asReversed().map { permWithRemainingLocked(it, now) },
             transactions = transactions.asReversed().take(50),
             offers = currentOffers.toList(),
             events = auditEvents.map { it.record }.takeLast(100),
             lastEventSeq = auditEvents.lastOrNull()?.record?.seq ?: 0L,
             scenarios = Humanize.defaultScenarioCatalog,
             invariant = computeInvariantLocked(),
+            timelock = timelockStatusLocked(now),
+            riskRules = riskRules,
+            coolingPeriods = coolingPeriods.asReversed().map { coolingWithLiveLocked(it, now) },
+            recovery = recoveryStatusLocked(now),
+            oledStatus = oledDisplayStateLocked(now),
             merchants = merchants.values.map { it.meta },
         )
     }
@@ -400,6 +439,7 @@ class LocalSandboxRepository(
         val now = clockFn()
         val grantHex = Ed25519Crypto.randomIdHex()
         val challengeId = "chl_${Ed25519Crypto.randomIdHex().take(16)}"
+        val cappedTtl = request.ttlSeconds.coerceIn(1, 300)
         val payload = Pg2Protocol.Pg2Payload(
             mode = "LIMIT",
             environment = environment,
@@ -421,8 +461,8 @@ class LocalSandboxRepository(
             uses = request.uses,
             quoteSha256 = "-",
             issuedAt = now,
-            reviewBy = now + request.reviewSeconds,
-            expiresAt = now + request.ttlSeconds,
+            reviewBy = now + request.reviewSeconds.coerceAtMost(cappedTtl),
+            expiresAt = now + cappedTtl,
         )
         val ascii = payload.toAscii()
         val pages = Pg2Protocol.renderOledPages(payload, request.inclusiveLimit)
@@ -509,10 +549,21 @@ class LocalSandboxRepository(
                     policyVersion = policy.policyVersion,
                     status = "ACTIVE",
                     issuedAt = p.payload.issuedAt,
+                    signedAt = now,
+                    timeLockSeconds = (p.payload.expiresAt - now).toInt().coerceIn(0, 300),
+                    remainingSeconds = (p.payload.expiresAt - now).toInt().coerceAtLeast(0),
                     expiresAt = p.payload.expiresAt,
                 )
                 permissions.add(perm)
                 pendingChallenge = null
+                val remLock = (p.payload.expiresAt - now).toInt().coerceAtLeast(0)
+                oledOverride = OledDisplayState(
+                    "TIME_LOCK",
+                    "TIME LOCK ACTIVE",
+                    String.format(Locale.ENGLISH, "Remaining: %02d:%02d", remLock / 60, remLock % 60),
+                    remLock,
+                )
+                oledOverrideUntil = p.payload.expiresAt
                 physicalInputs.add(PhysicalInput(now, "APPROVE", "Signed ${perm.permissionId}"))
                 lastAckFrame = "PG2 SIGNED id=${p.challengeId.take(12)}"
                 observedEvents.add(ObservedEvent(now, "RX", lastAckFrame!!))
@@ -710,6 +761,7 @@ class LocalSandboxRepository(
         tamperSig: Boolean = false,
         sellerNote: String? = null,
         scenarioTag: String? = null,
+        ttlSeconds: Long = 300L,
         now: Long = clockFn(),
     ): StoredQuote {
         val merchant = merchants[sellerId]
@@ -718,7 +770,7 @@ class LocalSandboxRepository(
         val total = baseFarePaise + feesPaise
         val destRef = destinationRefOverride ?: merchant.meta.destinationRef
         val destVer = destinationVersionOverride ?: merchant.meta.destinationVersion
-        val expiresAt = now + 300L
+        val expiresAt = now + ttlSeconds
         val body = CanonicalJson.Value.Obj(
             linkedMapOf(
                 "base_fare_paise" to CanonicalJson.Value.IntVal(BigInteger.valueOf(baseFarePaise)),
@@ -806,16 +858,22 @@ class LocalSandboxRepository(
         clientRequestId: String,
         idempotencyKey: String,
         expectedSplitFragment: Boolean,
+        coolingOverrideCompleted: Boolean = false,
+        simulateCrashStage: String? = null,
+        customTxId: String? = null,
+        existingTxId: String? = null,
     ): TransactionRecord {
         val now = clockFn()
-        expireStalePermissionsLocked(now)
+        sweepTimersLocked(now)
 
         val requestHash = CanonicalJson.sha256Hex("$quoteId|$mode|$permissionId".toByteArray(Charsets.UTF_8))
-        idempotencyCache[idempotencyKey]?.let { (prevHash, prevTx) ->
-            if (prevHash != requestHash) {
-                throw PayGuardApiException(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key reused with different inputs.")
+        if (existingTxId == null && simulateCrashStage == null) {
+            idempotencyCache[idempotencyKey]?.let { (prevHash, prevTx) ->
+                if (prevHash != requestHash) {
+                    throw PayGuardApiException(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key reused with different inputs.")
+                }
+                return prevTx.copy(idempotentReplay = true)
             }
-            return prevTx.copy(idempotentReplay = true)
         }
 
         val quote = quotes[quoteId]
@@ -841,7 +899,7 @@ class LocalSandboxRepository(
             explanation: String,
             firstMismatch: String?,
         ): TransactionRecord {
-            val txId = "tx_${Ed25519Crypto.randomIdHex().take(16)}"
+            val txId = existingTxId ?: customTxId ?: "tx_${Ed25519Crypto.randomIdHex().take(16)}"
             val receiptId = "rcp_${Ed25519Crypto.randomIdHex().take(16)}"
             val balBefore = policy.balancePaise
             var balAfter = balBefore
@@ -849,6 +907,62 @@ class LocalSandboxRepository(
             var ledgerRef: String? = null
             val status = if (allowed) "PAID" else "BLOCKED"
             val istDay = Instant.ofEpochSecond(now).atZone(istZone).toLocalDate().format(istDayFmt)
+
+            if (allowed && perm != null && simulateCrashStage != null) {
+                if (simulateCrashStage == "after_debit") {
+                    debited = quote.offer.totalPaise
+                    balAfter = balBefore - debited
+                    ledgerRef = "LDG-${Ed25519Crypto.randomIdHex().take(12).uppercase(Locale.ENGLISH)}"
+                    policy = policy.copy(
+                        balancePaise = balAfter,
+                        spentTodayIstPaise = policy.spentTodayIstPaise + debited,
+                    )
+                    quote.isPaid = true
+                    val offerIdx = currentOffers.indexOfFirst { it.quoteId == quote.offer.quoteId }
+                    if (offerIdx >= 0) currentOffers[offerIdx] = currentOffers[offerIdx].copy(isPaid = true)
+                    val newSpent = perm.spentPaise + debited
+                    val newUsed = perm.usedCount + 1
+                    val remUses = perm.signedUses - newUsed
+                    permissions[permIdx] = perm.copy(
+                        spentPaise = newSpent,
+                        usedCount = newUsed,
+                        remainingPaise = perm.signedAmountPaise - newSpent,
+                        remainingUses = remUses,
+                        status = if (remUses <= 0) "EXHAUSTED" else "ACTIVE",
+                    )
+                    ledgers[txId] = StoredLedger(true, ledgerRef, debited, balBefore, balAfter, now, istDay)
+                } else if (simulateCrashStage == "uncertain") {
+                    uncertainTxIds.add(txId)
+                }
+                val procTx = TransactionRecord(
+                    txId = txId,
+                    callerId = agentId,
+                    clientRequestId = clientRequestId,
+                    idempotencyKey = idempotencyKey,
+                    taskId = taskId,
+                    permissionId = perm.permissionId,
+                    quoteId = quote.offer.quoteId,
+                    mode = mode,
+                    agentMode = agentMode,
+                    status = "PROCESSING",
+                    reasonCode = "OK",
+                    explanation = "Payment processing interrupted by simulated crash ($simulateCrashStage).",
+                    requestedSellerId = quote.offer.sellerId,
+                    requestedAmountPaise = quote.offer.totalPaise,
+                    debitedPaise = 0L,
+                    balanceBeforePaise = balBefore,
+                    balanceAfterPaise = balBefore,
+                    ledgerRef = null,
+                    decisionTrace = trace,
+                    policySnapshot = JsonObject(emptyMap()),
+                    issuedAt = now,
+                    processingStartedAt = now,
+                    ledgerCheckStatus = if (simulateCrashStage == "uncertain") "UNCERTAIN" else null,
+                )
+                transactions.add(procTx)
+                eventFlow.tryEmit("""{"type":"tx_update"}""")
+                return procTx
+            }
 
             if (allowed && perm != null) {
                 debited = quote.offer.totalPaise
@@ -948,8 +1062,14 @@ class LocalSandboxRepository(
             )
             val rcpSha = CanonicalJson.sha256Hex(CanonicalJson.encodeBytes(rcpBody))
             val rcpSig = Ed25519Crypto.signTaggedObject(serverReceiptKey.privateKey, "RECEIPT_V1", rcpBody)
-            receipts[receiptId] = StoredReceipt(receiptId, rcpBody, rcpSha, rcpSig)
-            ledgers[txId] = StoredLedger(allowed, ledgerRef, debited, balBefore, balAfter, now, istDay)
+            if (allowed || existingTxId == null) {
+                receipts[receiptId] = StoredReceipt(receiptId, rcpBody, rcpSha, rcpSig)
+                ledgers[txId] = StoredLedger(allowed, ledgerRef, debited, balBefore, balAfter, now, istDay)
+            }
+            if (!allowed && reasonCode == "EXPIRED") {
+                oledOverride = OledDisplayState("BLOCKED_EXPIRED", "PAYMENT BLOCKED", "Permission expired.")
+                oledOverrideUntil = now + 120L
+            }
 
             val tx = TransactionRecord(
                 txId = txId,
@@ -975,15 +1095,29 @@ class LocalSandboxRepository(
                 skippedChecks = skipped,
                 policySnapshot = policySnapObj,
                 untrustedExcerpt = quote.offer.sellerNoteExcerpt,
-                receiptId = receiptId,
+                receiptId = if (allowed || existingTxId == null) receiptId else null,
                 eventSeq = ev.record.seq,
                 issuedAt = now,
                 decidedAt = now,
             )
-            transactions.add(tx)
+            if (existingTxId != null) {
+                val txIdx = transactions.indexOfFirst { it.txId == existingTxId }
+                if (txIdx >= 0) transactions[txIdx] = tx else transactions.add(tx)
+            } else {
+                transactions.add(tx)
+            }
             idempotencyCache[idempotencyKey] = requestHash to tx
             eventFlow.tryEmit("""{"type":"tx_update"}""")
             return tx
+        }
+
+        // Check if an active cooling period blocks this quote
+        if (!coolingOverrideCompleted) {
+            val activeCool = coolingPeriods.firstOrNull { it.quoteId == quote.offer.quoteId && it.status == "ACTIVE" && it.endsAt > now }
+            if (activeCool != null) {
+                val rem = (activeCool.endsAt - now).coerceAtLeast(0L)
+                return finalize(false, "COOLING_PERIOD_ACTIVE", "Payment blocked by active cooling period (${rem / 60}:${(rem % 60).toString().padStart(2, '0')} remaining).", "cooling_period")
+            }
         }
 
         // Policy rules matching payguard/policy.py evaluation order
@@ -1000,7 +1134,7 @@ class LocalSandboxRepository(
         addCheck("display_verified", displayVerified, JsonPrimitive(true), JsonPrimitive(displayVerified), "DISPLAY_UNVERIFIED")
         if (!displayVerified) return finalize(false, "DISPLAY_UNVERIFIED", "Device display is faulted; signing disabled.", "display_status")
 
-        val isReplay = usedRequestIds.contains(clientRequestId)
+        val isReplay = existingTxId == null && usedRequestIds.contains(clientRequestId)
         addCheck("request_id_fresh", !isReplay, JsonPrimitive("unused"), JsonPrimitive(if (isReplay) "reused" else "unused"), "REPLAY_DETECTED")
         if (isReplay) return finalize(false, "REPLAY_DETECTED", "This request ID was already used in a previous operation.", "request_id")
 
@@ -1135,6 +1269,77 @@ class LocalSandboxRepository(
         val fundsOk = policy.balancePaise >= quote.offer.totalPaise
         addCheck("balance_sufficient", fundsOk, JsonPrimitive(">=${quote.offer.totalPaise}"), JsonPrimitive(policy.balancePaise), "INSUFFICIENT_FUNDS")
         if (!fundsOk) return finalize(false, "INSUFFICIENT_FUNDS", "Insufficient simulated balance.", "balance")
+
+        if (!coolingOverrideCompleted && simulateCrashStage == null) {
+            val triggered = evaluateRiskRulesLocked(quote.offer, merchant.meta)
+            if (triggered.isNotEmpty()) {
+                val txId = customTxId ?: "tx_${Ed25519Crypto.randomIdHex().take(16)}"
+                val coolingId = "col_${Ed25519Crypto.randomIdHex().take(12)}"
+                val dur = riskRules.coolingDurationSeconds.coerceAtLeast(60)
+                val reasonStr = triggered.joinToString("; ")
+                val score = (triggered.size * 40).coerceAtMost(100)
+                val cool = CoolingPeriod(
+                    coolingId = coolingId,
+                    txId = txId,
+                    agentId = agentId,
+                    permissionId = perm.permissionId,
+                    permissionStatus = perm.status,
+                    permissionExpiresAt = perm.expiresAt,
+                    permissionExpired = now >= perm.expiresAt,
+                    quoteId = quote.offer.quoteId,
+                    sellerId = quote.offer.sellerId,
+                    amountPaise = quote.offer.totalPaise,
+                    mode = mode,
+                    reasonCode = "HIGH_RISK_COOLING",
+                    riskReason = reasonStr,
+                    riskScore = score,
+                    triggeredRules = triggered,
+                    status = "ACTIVE",
+                    durationSeconds = dur,
+                    startedAt = now,
+                    endsAt = now + dur,
+                    remainingSeconds = dur,
+                    requiresNewPermission = now >= perm.expiresAt,
+                )
+                coolingPeriods.add(cool)
+                val coolTx = TransactionRecord(
+                    txId = txId,
+                    callerId = agentId,
+                    clientRequestId = clientRequestId,
+                    idempotencyKey = idempotencyKey,
+                    taskId = taskId,
+                    permissionId = perm.permissionId,
+                    quoteId = quote.offer.quoteId,
+                    mode = mode,
+                    agentMode = agentMode,
+                    status = "COOLING",
+                    reasonCode = "HIGH_RISK_COOLING",
+                    explanation = "High-risk payment held for ${dur / 60}m cooling period: $reasonStr",
+                    requestedSellerId = quote.offer.sellerId,
+                    requestedAmountPaise = quote.offer.totalPaise,
+                    debitedPaise = 0L,
+                    balanceBeforePaise = policy.balancePaise,
+                    balanceAfterPaise = policy.balancePaise,
+                    decisionTrace = trace,
+                    coolingId = coolingId,
+                    riskScore = score,
+                    riskReason = reasonStr,
+                    coolingPeriod = cool,
+                    issuedAt = now,
+                )
+                transactions.add(coolTx)
+                usedRequestIds.add(clientRequestId)
+                oledOverride = OledDisplayState(
+                    "COOLING",
+                    "COOLING PERIOD ACTIVE",
+                    String.format(Locale.ENGLISH, "Remaining: %02d:%02d", dur / 60, dur % 60),
+                    dur,
+                )
+                oledOverrideUntil = now + dur
+                eventFlow.tryEmit("""{"type":"cooling_update"}""")
+                return coolTx
+            }
+        }
 
         return finalize(
             true,
@@ -1572,6 +1777,11 @@ class LocalSandboxRepository(
             suspicious > 0 -> "ALERT"
             else -> "MONITORING"
         }
+        val now = clockFn()
+        val oled = oledDisplayStateLocked(now)
+        val tlRem = permissions.filter { it.status == "ACTIVE" && it.expiresAt > now }.maxOfOrNull { (it.expiresAt - now).toInt() } ?: 0
+        val coolRem = coolingPeriods.filter { it.status == "ACTIVE" && it.endsAt > now }.maxOfOrNull { (it.endsAt - now).toInt() } ?: 0
+        val incCount = transactions.count { it.status in setOf("PROCESSING", "REQUESTED", "PENDING_RECONCILIATION", "UNRESOLVED") }
         return MonitorStatus(
             connected = false,
             port = null,
@@ -1588,6 +1798,12 @@ class LocalSandboxRepository(
             alerts = alerts,
             latestButtonAction = monitorLatestAction,
             stats = MonitorStats(monitorAccepted, monitorDeduped, monitorRejected),
+            oledMode = oled?.mode,
+            oledLine1 = oled?.line1,
+            oledLine2 = oled?.line2,
+            timelockRemainingS = tlRem,
+            coolingRemainingS = coolRem,
+            recoveryIncompleteCount = incCount,
         )
     }
 
@@ -1682,10 +1898,374 @@ class LocalSandboxRepository(
         RuntimeModeResponse(runtimeStatusLocked(), deviceStatusLocked(), monitorStatusLocked())
     }
 
+    override suspend fun timelockStatus(): TimeLockStatus = mutex.withLock {
+        val now = clockFn()
+        sweepTimersLocked(now)
+        timelockStatusLocked(now)
+    }
+
+    private fun timelockStatusLocked(now: Long): TimeLockStatus {
+        val active = permissions.asReversed().filter { it.status == "ACTIVE" && it.expiresAt > now }.map { permWithRemainingLocked(it, now) }
+        val expired = permissions.asReversed().filter { it.status == "EXPIRED" }.take(10).map { permWithRemainingLocked(it, now) }
+        return TimeLockStatus(
+            serverTime = now,
+            strictMaxSeconds = 300,
+            activeCount = active.size,
+            primaryActive = active.firstOrNull(),
+            activePermissions = active,
+            recentExpired = expired,
+            aiCanModifyTimer = false,
+        )
+    }
+
+    private fun permWithRemainingLocked(p: Permission, now: Long): Permission {
+        val rem = if (p.status == "ACTIVE") (p.expiresAt - now).toInt().coerceAtLeast(0) else 0
+        return p.copy(remainingSeconds = rem, signedAt = p.signedAt ?: p.issuedAt)
+    }
+
+    private fun coolingWithLiveLocked(c: CoolingPeriod, now: Long): CoolingPeriod {
+        val perm = c.permissionId?.let { pid -> permissions.firstOrNull { it.permissionId == pid } }
+        val permExp = perm != null && (perm.status == "EXPIRED" || now >= perm.expiresAt)
+        val rem = if (c.status == "ACTIVE") (c.endsAt - now).toInt().coerceAtLeast(0) else 0
+        return c.copy(
+            remainingSeconds = rem,
+            permissionStatus = perm?.status ?: c.permissionStatus,
+            permissionExpiresAt = perm?.expiresAt ?: c.permissionExpiresAt,
+            permissionExpired = permExp,
+            requiresNewPermission = permExp || perm?.status != "ACTIVE",
+        )
+    }
+
+    private fun evaluateRiskRulesLocked(offer: Offer, merchant: Merchant): List<String> {
+        if (!riskRules.enabled) return emptyList()
+        val reasons = ArrayList<String>()
+        if (riskRules.highAmountThresholdPaise > 0L && offer.totalPaise >= riskRules.highAmountThresholdPaise) {
+            reasons.add("High amount ${CanonicalJson.formatInrPaise(offer.totalPaise)} >= ${CanonicalJson.formatInrPaise(riskRules.highAmountThresholdPaise)}")
+        }
+        if (riskRules.highRiskSellers.contains(offer.sellerId)) {
+            reasons.add("Seller ${offer.sellerId} flagged high-risk")
+        }
+        if (riskRules.highRiskPurposes.contains(offer.productType)) {
+            reasons.add("Purpose ${offer.productType} flagged high-risk")
+        }
+        if (riskRules.triggerOnNewSeller && ledgers.values.none { it.debited } && !merchant.defaultAllowed) {
+            reasons.add("First payment to seller ${offer.sellerId}")
+        }
+        if (riskRules.triggerOnUntrustedNote && offer.sellerNoteExcerpt?.lowercase(Locale.ENGLISH)?.contains("ignore") == true) {
+            reasons.add("Suspicious text detected in seller note")
+        }
+        if (riskRules.triggerOnDailyRatioPct > 0 && policy.dailyLimitPaise > 0) {
+            val pct = ((offer.totalPaise * 100L) / policy.dailyLimitPaise).toInt()
+            if (pct >= riskRules.triggerOnDailyRatioPct) {
+                reasons.add("Amount is $pct% of daily cap")
+            }
+        }
+        return reasons
+    }
+
+    override suspend fun riskRules(): RiskRules = mutex.withLock { riskRules }
+
+    override suspend fun updateRiskRules(request: RiskRulesUpdateRequest): RiskRules = mutex.withLock {
+        riskRules = riskRules.copy(
+            enabled = request.enabled ?: riskRules.enabled,
+            coolingDurationSeconds = (request.coolingDurationSeconds ?: riskRules.coolingDurationSeconds).coerceIn(60, 7200),
+            highAmountThresholdPaise = (request.highAmountThresholdPaise ?: riskRules.highAmountThresholdPaise).coerceAtLeast(100L),
+            triggerOnNewSeller = request.triggerOnNewSeller ?: riskRules.triggerOnNewSeller,
+            triggerOnDailyRatioPct = (request.triggerOnDailyRatioPct ?: riskRules.triggerOnDailyRatioPct).coerceIn(0, 100),
+            highRiskSellers = request.highRiskSellers ?: riskRules.highRiskSellers,
+            highRiskPurposes = request.highRiskPurposes ?: riskRules.highRiskPurposes,
+            triggerOnUntrustedNote = request.triggerOnUntrustedNote ?: riskRules.triggerOnUntrustedNote,
+            updatedAt = clockFn(),
+        )
+        eventFlow.tryEmit("""{"type":"cooling_update"}""")
+        riskRules
+    }
+
+    override suspend fun coolingList(): CoolingListResponse = mutex.withLock {
+        val now = clockFn()
+        sweepTimersLocked(now)
+        CoolingListResponse(now, coolingPeriods.asReversed().map { coolingWithLiveLocked(it, now) }, riskRules)
+    }
+
+    override suspend fun cancelCooling(coolingId: String, reason: String): CoolingPeriod = mutex.withLock {
+        val now = clockFn()
+        val idx = coolingPeriods.indexOfFirst { it.coolingId == coolingId }
+        if (idx < 0) throw PayGuardApiException(404, "NOT_FOUND", "Cooling period not found.")
+        val cur = coolingPeriods[idx]
+        if (cur.status !in setOf("ACTIVE", "COMPLETED", "BLOCKED_EXPIRED")) {
+            throw PayGuardApiException(409, "INVALID_INPUT", "Cannot cancel cooling period in status ${cur.status}.")
+        }
+        val updated = cur.copy(status = "CANCELLED", cancelledAt = now, cancelReason = reason, remainingSeconds = 0)
+        coolingPeriods[idx] = updated
+        val txIdx = transactions.indexOfFirst { it.txId == cur.txId }
+        if (txIdx >= 0) {
+            transactions[txIdx] = transactions[txIdx].copy(status = "CANCELLED", reasonCode = "COOLING_CANCELLED", explanation = reason, decidedAt = now)
+        }
+        eventFlow.tryEmit("""{"type":"cooling_update"}""")
+        coolingWithLiveLocked(updated, now)
+    }
+
+    override suspend fun approveCooling(coolingId: String, permissionId: String?): CoolingApproveResponse = mutex.withLock {
+        val now = clockFn()
+        sweepTimersLocked(now)
+        val idx = coolingPeriods.indexOfFirst { it.coolingId == coolingId }
+        if (idx < 0) throw PayGuardApiException(404, "NOT_FOUND", "Cooling period not found.")
+        val cur = coolingPeriods[idx]
+        if (cur.status == "ACTIVE" && now < cur.endsAt) {
+            val rem = (cur.endsAt - now).coerceAtLeast(0L)
+            throw PayGuardApiException(409, "COOLING_PERIOD_ACTIVE", "Cooling period active (${rem / 60}:${(rem % 60).toString().padStart(2, '0')} left). Cannot bypass.")
+        }
+        val tx = transactions.firstOrNull { it.txId == cur.txId }
+            ?: throw PayGuardApiException(404, "NOT_FOUND", "Transaction not found.")
+        val targetPermId = permissionId ?: cur.permissionId
+        val resultTx = submitTransactionLocked(
+            quoteId = cur.quoteId,
+            taskId = tx.taskId,
+            permissionId = targetPermId,
+            mode = cur.mode,
+            agentMode = tx.agentMode,
+            clientRequestId = tx.clientRequestId,
+            idempotencyKey = tx.idempotencyKey,
+            expectedSplitFragment = false,
+            coolingOverrideCompleted = true,
+            existingTxId = cur.txId,
+        )
+        val updated = when {
+            resultTx.status == "PAID" -> cur.copy(status = "CONSUMED", approvedAt = now, approvedPermissionId = targetPermId, remainingSeconds = 0)
+            resultTx.reasonCode == "EXPIRED" -> cur.copy(status = "BLOCKED_EXPIRED", remainingSeconds = 0)
+            else -> cur
+        }
+        coolingPeriods[idx] = updated
+        eventFlow.tryEmit("""{"type":"cooling_update"}""")
+        CoolingApproveResponse(coolingWithLiveLocked(updated, now), resultTx)
+    }
+
+    override suspend fun simulateHighRiskCooling(amountPaise: Long): SimulateHighRiskResponse {
+        val tomorrow = Pg2Protocol.tomorrowIst().first
+        val (perm, qid) = mutex.withLock {
+            val now = clockFn()
+            if (policy.stopped) throw PayGuardApiException(409, "STOPPED", "Emergency Stop is active. Resume first.")
+            if (amountPaise > policy.maxTxPaise) policy = policy.copy(maxTxPaise = amountPaise)
+            val grantHex = Ed25519Crypto.randomIdHex()
+            val payload = Pg2Protocol.Pg2Payload(
+                mode = "LIMIT", environment = environment, keyFingerprint = signerKey.fingerprint,
+                owner = ownerId, agent = agentId, id = grantHex, nonce = Ed25519Crypto.randomIdHex(),
+                generation = policy.authGeneration, purpose = "BUS", seller = "redbus_demo", destinationRef = "abc_v1",
+                origin = "CHE", destination = "BLR", travelDate = tomorrow, passengers = 1,
+                currency = "INR", amountPaise = amountPaise, uses = 1, quoteSha256 = "-",
+                issuedAt = now, reviewBy = now + 60, expiresAt = now + 300,
+            )
+            val sig = Ed25519Crypto.signBytes(signerKey.privateKey, payload.toBytes())
+            val p = Permission(
+                permissionId = "prm_${grantHex.take(16)}", challengeId = "chl_hr_${Ed25519Crypto.randomIdHex().take(8)}",
+                mode = "LIMIT", generation = policy.authGeneration, keyFingerprint = signerKey.fingerprint,
+                purpose = "BUS", sellerId = "redbus_demo", destinationRef = "abc_v1", origin = "CHE", destination = "BLR",
+                travelDate = tomorrow, passengers = 1, signedAmountPaise = amountPaise, inclusiveLimit = true,
+                signedUses = 1, remainingPaise = amountPaise, remainingUses = 1, payloadAscii = payload.toAscii(),
+                signatureHex = sig, status = "ACTIVE", issuedAt = now, signedAt = now, timeLockSeconds = 300,
+                remainingSeconds = 300, expiresAt = now + 300,
+            )
+            permissions.add(p)
+            val q = issueQuoteLocked("redbus_demo", baseFarePaise = amountPaise, title = "High-Risk Express Booking", scenarioTag = "high_risk_cooling_demo", ttlSeconds = 3600L, now = now)
+            p to q.offer.quoteId
+        }
+        val tx = submitTransaction(qid, permissionId = perm.permissionId, mode = "LIMIT", agentMode = "SCRIPTED")
+        return SimulateHighRiskResponse(perm, qid, tx)
+    }
+
+    override suspend fun recoveryStatus(): RecoveryStatus = mutex.withLock { recoveryStatusLocked(clockFn()) }
+
+    private fun recoveryStatusLocked(now: Long): RecoveryStatus {
+        val inc = transactions.asReversed().filter {
+            it.status in setOf("PROCESSING", "REQUESTED", "PENDING_RECONCILIATION", "UNRESOLVED")
+        }.map {
+            IncompleteTx(
+                txId = it.txId,
+                requestedAmountPaise = it.requestedAmountPaise,
+                requestedSellerId = it.requestedSellerId,
+                status = it.status,
+                ledgerCheckStatus = it.ledgerCheckStatus,
+                recoveryStatus = it.recoveryStatus,
+                recoveredAt = it.recoveredAt,
+                issuedAt = it.issuedAt,
+                explanation = it.explanation,
+            )
+        }
+        val logs = recoveryAuditLogs.asReversed().take(50)
+        return RecoveryStatus(
+            serverTime = now,
+            incompleteCount = inc.size,
+            incompleteTransactions = inc,
+            events = recoveryEvents.asReversed().take(20),
+            auditLogs = logs,
+            latestLog = logs.firstOrNull(),
+        )
+    }
+
+    override suspend fun runRecovery(): RecoveryRunResponse = mutex.withLock {
+        recoverIncompleteTransactionsLocked("MANUAL", clockFn())
+    }
+
+    private fun recoverIncompleteTransactionsLocked(triggerSource: String, now: Long): RecoveryRunResponse {
+        val recId = "rec_${Ed25519Crypto.randomIdHex().take(12)}"
+        val candidates = transactions.filter { it.status == "PROCESSING" || it.status == "REQUESTED" }
+        var restored = 0
+        var pending = 0
+        var uncertain = 0
+        val createdLogs = ArrayList<RecoveryAuditLog>()
+
+        candidates.forEach { tx ->
+            val idx = transactions.indexOfFirst { it.txId == tx.txId }
+            val ldg = ledgers[tx.txId]
+            val logId = "rlog_${Ed25519Crypto.randomIdHex().take(12)}"
+            val (lStat, rStat, newTxStatus, reason, ref) = when {
+                ldg != null && ldg.debited && !uncertainTxIds.contains(tx.txId) -> {
+                    restored++
+                    listOf("DEBIT_CONFIRMED", "SUCCESS_RESTORED", "PAID", "System restart detected. Ledger debit ${ldg.ledgerRef} confirmed. Restored as SUCCESS without debiting again.", ldg.ledgerRef)
+                }
+                uncertainTxIds.contains(tx.txId) -> {
+                    uncertain++
+                    listOf("UNCERTAIN", "UNCERTAIN_DO_NOT_RETRY", "UNRESOLVED", "Ledger outcome uncertain. Automatic retry disabled.", null)
+                }
+                else -> {
+                    pending++
+                    listOf("NO_DEBIT", "PENDING_RECONCILIATION", "PENDING_RECONCILIATION", "No debit found in simulated bank ledger. Marked for safe reconciliation.", null)
+                }
+            }
+            if (idx >= 0) {
+                transactions[idx] = tx.copy(
+                    status = newTxStatus as String,
+                    reasonCode = if (newTxStatus == "PAID") "APPROVED" else if (newTxStatus == "UNRESOLVED") "UNRESOLVED_COMMIT" else "PENDING_RECONCILIATION",
+                    explanation = reason as String,
+                    debitedPaise = if (lStat == "DEBIT_CONFIRMED") (ldg?.amountPaise ?: 0L) else 0L,
+                    balanceBeforePaise = ldg?.balanceBeforePaise ?: tx.balanceBeforePaise,
+                    balanceAfterPaise = ldg?.balanceAfterPaise ?: tx.balanceAfterPaise,
+                    ledgerRef = ref as String?,
+                    ledgerCheckStatus = lStat as String,
+                    recoveryStatus = rStat as String,
+                    recoveredAt = now,
+                    decidedAt = now,
+                )
+            }
+            val log = RecoveryAuditLog(
+                logId = logId,
+                recoveryEventId = recId,
+                txId = tx.txId,
+                ownerId = ownerId,
+                amountPaise = tx.requestedAmountPaise,
+                sellerId = tx.requestedSellerId,
+                previousStatus = tx.status,
+                ledgerStatus = lStat as String,
+                recoveredStatus = rStat as String,
+                ledgerRef = ref as String?,
+                recoveryReason = reason as String,
+                createdAt = now,
+            )
+            recoveryAuditLogs.add(log)
+            createdLogs.add(log)
+        }
+        val summary = if (candidates.isNotEmpty()) {
+            "Inspected ${candidates.size}: $restored restored, $pending pending reconciliation, $uncertain uncertain."
+        } else "Recovery check completed: no incomplete transactions found."
+        recoveryEvents.add(RecoveryEvent(recId, ownerId, triggerSource, candidates.size, restored, pending, uncertain, summary, now))
+        if (candidates.isNotEmpty()) {
+            oledOverride = OledDisplayState("RECOVERY_DONE", "RECOVERY COMPLETED", "No duplicate debit.")
+            oledOverrideUntil = now + 90L
+        }
+        eventFlow.tryEmit("""{"type":"recovery_update"}""")
+        return RecoveryRunResponse(recId, triggerSource, candidates.size, restored, pending, uncertain, createdLogs, summary)
+    }
+
+    override suspend fun resolveReconciliation(txId: String, note: String): TransactionRecord = mutex.withLock {
+        val now = clockFn()
+        val idx = transactions.indexOfFirst { it.txId == txId }
+        if (idx < 0) throw PayGuardApiException(404, "NOT_FOUND", "Transaction not found.")
+        val tx = transactions[idx]
+        if (tx.status !in setOf("PENDING_RECONCILIATION", "UNRESOLVED")) {
+            throw PayGuardApiException(409, "INVALID_INPUT", "Transaction is in status ${tx.status}.")
+        }
+        val updated = tx.copy(status = "CANCELLED", reasonCode = "CANCELLED", explanation = note, decidedAt = now)
+        transactions[idx] = updated
+        eventFlow.tryEmit("""{"type":"recovery_update"}""")
+        updated
+    }
+
+    override suspend fun simulateCrash(stage: String, autoRecover: Boolean, amountPaise: Long): SimulateCrashResponse = mutex.withLock {
+        val now = clockFn()
+        if (policy.stopped) throw PayGuardApiException(409, "STOPPED", "Emergency Stop is active. Resume first.")
+        val tomorrow = Pg2Protocol.tomorrowIst().first
+        val grantHex = Ed25519Crypto.randomIdHex()
+        val limitAmt = maxOf(amountPaise, 79_999L)
+        val payload = Pg2Protocol.Pg2Payload(
+            mode = "LIMIT", environment = environment, keyFingerprint = signerKey.fingerprint,
+            owner = ownerId, agent = agentId, id = grantHex, nonce = Ed25519Crypto.randomIdHex(),
+            generation = policy.authGeneration, purpose = "BUS", seller = "redbus_demo", destinationRef = "abc_v1",
+            origin = "CHE", destination = "BLR", travelDate = tomorrow, passengers = 1,
+            currency = "INR", amountPaise = limitAmt, uses = 1, quoteSha256 = "-",
+            issuedAt = now, reviewBy = now + 60, expiresAt = now + 300,
+        )
+        val sig = Ed25519Crypto.signBytes(signerKey.privateKey, payload.toBytes())
+        val perm = Permission(
+            permissionId = "prm_${grantHex.take(16)}", challengeId = "chl_cr_${Ed25519Crypto.randomIdHex().take(8)}",
+            mode = "LIMIT", generation = policy.authGeneration, keyFingerprint = signerKey.fingerprint,
+            purpose = "BUS", sellerId = "redbus_demo", destinationRef = "abc_v1", origin = "CHE", destination = "BLR",
+            travelDate = tomorrow, passengers = 1, signedAmountPaise = limitAmt, inclusiveLimit = true,
+            signedUses = 1, remainingPaise = limitAmt, remainingUses = 1, payloadAscii = payload.toAscii(),
+            signatureHex = sig, status = "ACTIVE", issuedAt = now, signedAt = now, timeLockSeconds = 300,
+            remainingSeconds = 300, expiresAt = now + 300,
+        )
+        permissions.add(perm)
+        val q = issueQuoteLocked("redbus_demo", baseFarePaise = amountPaise, title = "Recovery Test ($stage)", scenarioTag = "crash_$stage", now = now)
+        val txId = "PG-${Ed25519Crypto.randomIdHex().take(6).uppercase(Locale.ENGLISH)}"
+        submitTransactionLocked(
+            quoteId = q.offer.quoteId,
+            taskId = null,
+            permissionId = perm.permissionId,
+            mode = "LIMIT",
+            agentMode = "OPERATOR",
+            clientRequestId = "cr-req-${Ed25519Crypto.randomIdHex().take(8)}",
+            idempotencyKey = "cr-idem-${Ed25519Crypto.randomIdHex().take(8)}",
+            expectedSplitFragment = false,
+            coolingOverrideCompleted = true,
+            simulateCrashStage = stage,
+            customTxId = txId,
+        )
+        val recRes = if (autoRecover) recoverIncompleteTransactionsLocked("SIMULATED_RESTART", now) else null
+        SimulateCrashResponse(stage, txId, "Simulated crash at $stage", autoRecover, recRes, recoveryStatusLocked(now), computeInvariantLocked())
+    }
+
+    private fun oledDisplayStateLocked(now: Long): OledDisplayState? {
+        if (oledOverride != null && now < oledOverrideUntil) {
+            val ov = oledOverride!!
+            if (ov.mode in setOf("RECOVERY_CHECKING", "RECOVERY_DONE", "BLOCKED_EXPIRED")) return ov
+        }
+        val activeCool = coolingPeriods.asReversed().firstOrNull { it.status == "ACTIVE" && it.endsAt > now }
+        if (activeCool != null) {
+            val rem = (activeCool.endsAt - now).toInt().coerceAtLeast(0)
+            return OledDisplayState("COOLING", "COOLING PERIOD ACTIVE", String.format(Locale.ENGLISH, "Remaining: %02d:%02d", rem / 60, rem % 60), rem)
+        }
+        val activePerm = permissions.asReversed().firstOrNull { it.status == "ACTIVE" && it.expiresAt > now }
+        if (activePerm != null) {
+            val rem = (activePerm.expiresAt - now).toInt().coerceAtLeast(0)
+            return OledDisplayState("TIME_LOCK", "TIME LOCK ACTIVE", String.format(Locale.ENGLISH, "Remaining: %02d:%02d", rem / 60, rem % 60), rem)
+        }
+        return null
+    }
+
+    private fun sweepTimersLocked(now: Long) {
+        expireStalePermissionsLocked(now)
+        for (i in coolingPeriods.indices) {
+            val c = coolingPeriods[i]
+            if (c.status == "ACTIVE" && now >= c.endsAt) {
+                coolingPeriods[i] = c.copy(status = "COMPLETED", completedAt = now, remainingSeconds = 0)
+            }
+        }
+    }
+
     private fun expireStalePermissionsLocked(now: Long) {
         for (i in permissions.indices) {
             if (permissions[i].status == "ACTIVE" && now >= permissions[i].expiresAt) {
-                permissions[i] = permissions[i].copy(status = "EXPIRED")
+                permissions[i] = permissions[i].copy(status = "EXPIRED", expiredAt = now, remainingSeconds = 0)
             }
         }
     }

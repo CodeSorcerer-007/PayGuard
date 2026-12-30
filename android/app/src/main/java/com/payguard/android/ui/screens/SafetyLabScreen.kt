@@ -379,7 +379,16 @@ private fun MonitorConsoleCard(
                         }
                     }
                     val sel = monitor.selectedAlert
-                    if (sel != null) {
+                    if (monitor.oledMode != null && !monitor.stopped) {
+                        Text(
+                            monitor.oledLine1 ?: monitor.oledMode,
+                            style = OledTextStyle.copy(fontWeight = FontWeight.Bold),
+                        )
+                        Text(
+                            monitor.oledLine2 ?: "",
+                            style = OledTextStyle.copy(color = PgOledMuted),
+                        )
+                    } else if (sel != null) {
                         Text(
                             "${sel.category} · ${sel.agentId} ${sel.amountInr}",
                             style = OledTextStyle.copy(fontWeight = FontWeight.Bold),

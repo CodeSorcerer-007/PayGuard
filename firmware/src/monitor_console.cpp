@@ -36,7 +36,7 @@ static const char* kFwVersion = "0.1.0-mon";
 static const uint32_t kDebounceMs = 50;
 static const uint32_t kCooldownMs = 350;
 static const uint32_t kLinkTimeoutMs = 6000;
-static const size_t kMaxLineLen = 220;
+static const size_t kMaxLineLen = 280;
 
 static DisplayDriver g_display;
 static char g_boot_id[16];
@@ -77,6 +77,9 @@ static char g_amount[18] = "INR 0.00";
 static char g_category[12] = "NONE";
 static char g_reason[22] = "WAITING_PI";
 static char g_last_ack[24] = "";
+static char g_oled_mode[24] = "";
+static char g_oled_l1[26] = "";
+static char g_oled_l2[26] = "";
 
 static void copy_safe(char* dst, size_t dst_sz, const char* src) {
   size_t j = 0;
@@ -122,6 +125,26 @@ static void render_console() {
     snprintf(l1, sizeof(l1), "NO HEARTBEAT");
     snprintf(l2, sizeof(l2), "CHECK PI USB CABLE");
     snprintf(l3, sizeof(l3), "B1:STOP ALWAYS");
+  } else if (g_oled_mode[0] != '\0') {
+    // Backend-authoritative Time Lock / Cooling Period / Recovery Mode / Expired OLED screens
+    snprintf(l0, sizeof(l0), "%.25s", g_oled_l1[0] ? g_oled_l1 : g_oled_mode);
+    snprintf(l1, sizeof(l1), "%.25s", g_oled_l2);
+    if (strcmp(g_oled_mode, "COOLING") == 0 && g_alert_total > 0) {
+      snprintf(l2, sizeof(l2), "%.11s %.10s", g_seller, g_amount);
+      snprintf(l3, sizeof(l3), "BLOCKED - B1:STOP");
+    } else if (strcmp(g_oled_mode, "TIME_LOCK") == 0) {
+      snprintf(l2, sizeof(l2), "Backend clock lock");
+      snprintf(l3, sizeof(l3), "A:%d S:%d B1:STOP", g_active_cnt, g_susp_cnt);
+    } else if (strcmp(g_oled_mode, "RECOVERY_CHECKING") == 0) {
+      snprintf(l2, sizeof(l2), "Inspecting ledger...");
+      snprintf(l3, sizeof(l3), "Do not retry tx");
+    } else if (strcmp(g_oled_mode, "RECOVERY_DONE") == 0) {
+      snprintf(l2, sizeof(l2), "History preserved");
+      snprintf(l3, sizeof(l3), "A:%d S:%d", g_active_cnt, g_susp_cnt);
+    } else {
+      snprintf(l2, sizeof(l2), "New approval needed");
+      snprintf(l3, sizeof(l3), "A:%d S:%d", g_active_cnt, g_susp_cnt);
+    }
   } else {
     snprintf(l0, sizeof(l0), "PG [%s] %d/%d", g_sys_state, g_alert_total ? g_alert_idx + 1 : 0, g_alert_total);
     if (g_alert_total == 0) {
@@ -146,8 +169,8 @@ static void handle_host_line(char* line) {
     if (uc < 32 || uc > 126) return;  // reject control/non-ASCII bytes
   }
 
-  char* parts[12] = {nullptr};
-  size_t n = split_pipe(line, parts, 12);
+  char* parts[16] = {nullptr};
+  size_t n = split_pipe(line, parts, 16);
   if (n == 0) return;
 
   if (strcmp(parts[0], "PING") == 0) {
@@ -179,6 +202,16 @@ static void handle_host_line(char* line) {
     copy_safe(g_amount, sizeof(g_amount), parts[8]);
     copy_safe(g_category, sizeof(g_category), parts[9]);
     copy_safe(g_reason, sizeof(g_reason), parts[10]);
+
+    if (n >= 14) {
+      copy_safe(g_oled_mode, sizeof(g_oled_mode), parts[11]);
+      copy_safe(g_oled_l1, sizeof(g_oled_l1), parts[12]);
+      copy_safe(g_oled_l2, sizeof(g_oled_l2), parts[13]);
+    } else {
+      g_oled_mode[0] = '\0';
+      g_oled_l1[0] = '\0';
+      g_oled_l2[0] = '\0';
+    }
 
     // Release local stop latch ONLY when backend explicitly reports non-STOPPED state
     if (strcmp(g_sys_state, "STOPPED") == 0) {

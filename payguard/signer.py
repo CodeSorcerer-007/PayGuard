@@ -166,6 +166,9 @@ class SignerTransport:
     def send_result(self, target_id: str, tx_id: str, outcome: str, debit_paise: int, reason: str) -> None:
         raise NotImplementedError
 
+    def send_status(self, mode: str, line1: str, line2: str) -> None:
+        """Optional non-authorising idle OLED status notification (Time Lock / Cooling / Recovery)."""
+
     def send_stop(self, event_id: str, generation: int) -> None:
         raise NotImplementedError
 
@@ -400,6 +403,11 @@ class SimulatorSignerTransport(SignerTransport):
             )
             if not self._stopped and self._pending is None and not self._key_mismatch and self._display_verified:
                 self._state = "ready"
+
+    def send_status(self, mode: str, line1: str, line2: str) -> None:
+        with self._lock:
+            self._last_result_banner = [line1[:25], line2[:25]]
+            self._log_obs(f"PG2 STATUS mode={mode} l1={line1[:22]} l2={line2[:22]}", direction="out")
 
     def send_stop(self, event_id: str, generation: int) -> None:
         with self._lock:
@@ -1102,6 +1110,22 @@ class SerialSignerTransport(SignerTransport):
                     "outcome": outcome,
                     "debit_paise": debit_paise,
                     "reason": reason,
+                },
+            )
+        )
+
+    def send_status(self, mode: str, line1: str, line2: str) -> None:
+        def _tok(val: str, lim: int) -> str:
+            cleaned = "".join(ch if ch.isalnum() or ch in ".:/-_" else "_" for ch in str(val or "-"))
+            return (cleaned.strip("_") or "-")[:lim]
+
+        self._write_frame(
+            format_frame(
+                "STATUS",
+                {
+                    "mode": _tok(mode, 20),
+                    "l1": _tok(line1, 25),
+                    "l2": _tok(line2, 25),
                 },
             )
         )

@@ -68,11 +68,17 @@ def _state_frame(st: dict) -> str:
         reason = _clean(sel.get("reason_code"), 18)
     else:
         agent, seller, amt, cat, reason = "idle", "-", "INR 0.00", "NONE", "NO_ALERTS"
-    return (
+    base = (
         f"STATE|{st.get('system_state','MONITORING')}|{st.get('active_requests',0)}|"
         f"{st.get('suspicious_count',0)}|{st.get('alert_index',0)}|{st.get('alert_total',0)}|"
-        f"{agent}|{seller}|{amt}|{cat}|{reason}\n"
+        f"{agent}|{seller}|{amt}|{cat}|{reason}"
     )
+    if st.get("oled_mode") and not st.get("stopped"):
+        om = _clean(st.get("oled_mode"), 20)
+        ol1 = _clean(st.get("oled_line1"), 24)
+        ol2 = _clean(st.get("oled_line2"), 24)
+        return f"{base}|{om}|{ol1}|{ol2}\n"
+    return base + "\n"
 
 
 def main() -> int:

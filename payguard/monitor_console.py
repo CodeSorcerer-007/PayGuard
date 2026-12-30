@@ -213,6 +213,24 @@ class MonitorConsoleController:
         else:
             system_state = "MONITORING"
 
+        oled_override = None
+        timelock_rem = 0
+        cooling_rem = 0
+        recovery_incomplete = 0
+        try:
+            oled_override = self.svc.oled_display_state()
+            tl = self.svc.get_timelock_status()
+            if tl.get("primary_active"):
+                timelock_rem = int(tl["primary_active"].get("remaining_seconds") or 0)
+            coolings = self.svc.list_cooling_periods()
+            active_cool = next((c for c in coolings if c["status"] == "ACTIVE" and int(c.get("remaining_seconds") or 0) > 0), None)
+            if active_cool:
+                cooling_rem = int(active_cool.get("remaining_seconds") or 0)
+            rec = self.svc.get_recovery_status()
+            recovery_incomplete = int(rec.get("incomplete_count") or 0)
+        except Exception:
+            pass
+
         with self._lock:
             total = len(alerts)
             idx = 0 if total == 0 else (self._state.alert_index % total)
@@ -247,6 +265,12 @@ class MonitorConsoleController:
                     "commands_deduped": self._state.commands_deduped,
                     "commands_rejected": self._state.commands_rejected,
                 },
+                "oled_mode": oled_override["mode"] if oled_override else None,
+                "oled_line1": oled_override["line1"] if oled_override else None,
+                "oled_line2": oled_override["line2"] if oled_override else None,
+                "timelock_remaining_s": timelock_rem,
+                "cooling_remaining_s": cooling_rem,
+                "recovery_incomplete_count": recovery_incomplete,
                 "security_notice": (
                     "Non-authorising physical monitoring & emergency-control console. "
                     "ESP32 cannot approve payments and is not claimed to be tamper-proof."
@@ -265,10 +289,16 @@ class MonitorConsoleController:
             reason = _clean_ascii(sel["reason_code"], 18)
         else:
             agent, seller, amt, cat, reason = "idle", "-", "INR 0.00", "NONE", "NO_ALERTS"
-        return (
+        base = (
             f"STATE|{st['system_state']}|{st['active_requests']}|{st['suspicious_count']}|"
-            f"{st['alert_index']}|{st['alert_total']}|{agent}|{seller}|{amt}|{cat}|{reason}\n"
+            f"{st['alert_index']}|{st['alert_total']}|{agent}|{seller}|{amt}|{cat}|{reason}"
         )
+        if st.get("oled_mode") and not st["stopped"]:
+            om = _clean_ascii(st["oled_mode"], 20)
+            ol1 = _clean_ascii(st.get("oled_line1"), 24)
+            ol2 = _clean_ascii(st.get("oled_line2"), 24)
+            return f"{base}|{om}|{ol1}|{ol2}\n"
+        return base + "\n"
 
     def _record_button(self, button: str, source: str, result: str, detail: str, seq: int | None = None) -> None:
         self._state.latest_button_action = {

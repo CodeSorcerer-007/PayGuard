@@ -49,6 +49,11 @@ class ReasonCode(StrEnum):
     INVALID_AMOUNT = "INVALID_AMOUNT"
     INVALID_INPUT = "INVALID_INPUT"
     UNRESOLVED_COMMIT = "UNRESOLVED_COMMIT"
+    HIGH_RISK_COOLING = "HIGH_RISK_COOLING"
+    COOLING_PERIOD_ACTIVE = "COOLING_PERIOD_ACTIVE"
+    COOLING_CANCELLED = "COOLING_CANCELLED"
+    PENDING_RECONCILIATION = "PENDING_RECONCILIATION"
+    RECOVERY_RESTORED = "RECOVERY_RESTORED"
     NO_ACTIVE_PERMISSION = "NO_ACTIVE_PERMISSION"
     NOT_FOUND = "NOT_FOUND"
     UNAUTHORIZED = "UNAUTHORIZED"
@@ -99,6 +104,11 @@ REASON_DESCRIPTIONS: dict[ReasonCode, str] = {
     ReasonCode.INVALID_AMOUNT: "Amount must be a positive integer number of paise within bounds.",
     ReasonCode.INVALID_INPUT: "Request fields are malformed or violate protocol rules.",
     ReasonCode.UNRESOLVED_COMMIT: "Commit outcome was ambiguous and must be reconciled by stable ID before retrying.",
+    ReasonCode.HIGH_RISK_COOLING: "High-risk payment detected. A mandatory 15-minute cooling period is active before fresh approval.",
+    ReasonCode.COOLING_PERIOD_ACTIVE: "Payment is blocked while the 15-minute cooling period is active.",
+    ReasonCode.COOLING_CANCELLED: "Payment was cancelled by the owner during or after the cooling period.",
+    ReasonCode.PENDING_RECONCILIATION: "No ledger debit was confirmed after interruption. Marked for safe reconciliation without auto-retry.",
+    ReasonCode.RECOVERY_RESTORED: "System restart detected. Ledger debit was already confirmed; transaction restored as SUCCESS without a duplicate debit.",
     ReasonCode.NO_ACTIVE_PERMISSION: "No active permission covers this request.",
     ReasonCode.NOT_FOUND: "Requested record was not found.",
     ReasonCode.UNAUTHORIZED: "Authentication is required.",

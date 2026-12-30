@@ -1,12 +1,15 @@
 import type {
   AgentOfferReview,
   CapIncreaseChallenge,
+  CoolingPeriod,
   DashboardSnapshot,
   MonitorDemoResult,
   MonitorStatus,
   MultiAgentAttackResult,
   MultiAgentInputRow,
   Permission,
+  RecoveryStatus,
+  RiskRules,
   RuntimeModePayload,
   RuntimeStatus,
   SecurityDemoStartResult,
@@ -16,6 +19,7 @@ import type {
   SecurityTestRun,
   SerialPortInfo,
   TaskDraft,
+  TimeLockStatus,
   TransactionRecord,
   VerifyReport,
 } from './types'
@@ -262,5 +266,73 @@ export const api = {
     apiFetch<CapIncreaseChallenge>('/api/agent/request-cap-increase', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  timelockStatus: () => apiFetch<TimeLockStatus>('/api/timelock/status'),
+
+  riskRules: () => apiFetch<RiskRules>('/api/risk-rules'),
+
+  updateRiskRules: (body: Partial<Omit<RiskRules, 'updated_at'>>) =>
+    apiFetch<RiskRules>('/api/risk-rules', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  coolingList: () =>
+    apiFetch<{ server_time: number; cooling_periods: CoolingPeriod[]; risk_rules: RiskRules }>('/api/cooling'),
+
+  cancelCooling: (coolingId: string, reason?: string) =>
+    apiFetch<CoolingPeriod>(`/api/cooling/${encodeURIComponent(coolingId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+
+  approveCooling: (coolingId: string, permissionId?: string | null) =>
+    apiFetch<{ cooling: CoolingPeriod; transaction: TransactionRecord }>(
+      `/api/cooling/${encodeURIComponent(coolingId)}/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify(permissionId ? { permission_id: permissionId } : {}),
+      },
+    ),
+
+  simulateHighRiskCooling: (amount_paise = 150000, seller_id = 'redbus_demo') =>
+    apiFetch<{ permission: Permission; quote_id: string; transaction: TransactionRecord }>(
+      '/api/cooling/simulate-high-risk',
+      {
+        method: 'POST',
+        body: JSON.stringify({ amount_paise, seller_id }),
+      },
+    ),
+
+  recoveryStatus: () => apiFetch<RecoveryStatus>('/api/recovery/status'),
+
+  runRecovery: () =>
+    apiFetch<{
+      recovery_event_id: string | null
+      trigger_source: string
+      inspected_count: number
+      restored_success_count: number
+      pending_reconciliation_count: number
+      uncertain_count: number
+      summary: string
+    }>('/api/recovery/run', { method: 'POST' }),
+
+  resolveReconciliation: (txId: string, note?: string) =>
+    apiFetch<TransactionRecord>(`/api/recovery/${encodeURIComponent(txId)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(note ? { note } : {}),
+    }),
+
+  simulateCrash: (stage: 'before_debit' | 'after_debit' | 'uncertain', auto_recover = false, amount_paise = 45000) =>
+    apiFetch<{
+      simulated_stage: string
+      tx_id: string
+      crash_error: string
+      auto_recovered: boolean
+      status: RecoveryStatus
+    }>('/api/recovery/simulate-crash', {
+      method: 'POST',
+      body: JSON.stringify({ stage, auto_recover, amount_paise }),
     }),
 }

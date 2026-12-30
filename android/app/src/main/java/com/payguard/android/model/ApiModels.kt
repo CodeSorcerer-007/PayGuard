@@ -92,6 +92,10 @@ data class Permission(
     @SerialName("policy_version") val policyVersion: Int = 1,
     val status: String, // ACTIVE | EXHAUSTED | EXPIRED | REVOKED
     @SerialName("issued_at") val issuedAt: Long,
+    @SerialName("signed_at") val signedAt: Long? = null,
+    @SerialName("time_lock_seconds") val timeLockSeconds: Int = 300,
+    @SerialName("remaining_seconds") val remainingSeconds: Int = 0,
+    @SerialName("expired_at") val expiredAt: Long? = null,
     @SerialName("expires_at") val expiresAt: Long,
     @SerialName("revoked_at") val revokedAt: Long? = null,
     @SerialName("revoke_reason") val revokeReason: String? = null,
@@ -137,6 +141,14 @@ data class TransactionRecord(
     @SerialName("event_seq") val eventSeq: Long? = null,
     @SerialName("issued_at") val issuedAt: Long = 0L,
     @SerialName("decided_at") val decidedAt: Long? = null,
+    @SerialName("processing_started_at") val processingStartedAt: Long? = null,
+    @SerialName("ledger_check_status") val ledgerCheckStatus: String? = null,
+    @SerialName("recovery_status") val recoveryStatus: String? = null,
+    @SerialName("recovered_at") val recoveredAt: Long? = null,
+    @SerialName("cooling_id") val coolingId: String? = null,
+    @SerialName("risk_score") val riskScore: Int? = null,
+    @SerialName("risk_reason") val riskReason: String? = null,
+    @SerialName("cooling_period") val coolingPeriod: CoolingPeriod? = null,
     @SerialName("idempotent_replay") val idempotentReplay: Boolean? = null,
 )
 
@@ -296,6 +308,11 @@ data class DashboardSnapshot(
     @SerialName("last_event_seq") val lastEventSeq: Long = 0L,
     val scenarios: List<ScenarioItem> = emptyList(),
     val invariant: BalanceInvariant,
+    val timelock: TimeLockStatus? = null,
+    @SerialName("risk_rules") val riskRules: RiskRules? = null,
+    @SerialName("cooling_periods") val coolingPeriods: List<CoolingPeriod> = emptyList(),
+    val recovery: RecoveryStatus? = null,
+    @SerialName("oled_status") val oledStatus: OledDisplayState? = null,
     val merchants: List<Merchant> = emptyList(),
 )
 
@@ -387,6 +404,12 @@ data class MonitorStatus(
     val alerts: List<MonitorAlert> = emptyList(),
     @SerialName("latest_button_action") val latestButtonAction: MonitorButtonAction? = null,
     val stats: MonitorStats = MonitorStats(),
+    @SerialName("oled_mode") val oledMode: String? = null,
+    @SerialName("oled_line1") val oledLine1: String? = null,
+    @SerialName("oled_line2") val oledLine2: String? = null,
+    @SerialName("timelock_remaining_s") val timelockRemainingS: Int = 0,
+    @SerialName("cooling_remaining_s") val coolingRemainingS: Int = 0,
+    @SerialName("recovery_incomplete_count") val recoveryIncompleteCount: Int = 0,
     @SerialName("security_notice") val securityNotice: String =
         "Non-authorising companion: the ESP32 never approves payments and is not claimed to be tamper-proof. Backend stop stays enforced if USB disconnects.",
 )
@@ -496,4 +519,173 @@ data class PolicyUpdateRequest(
     @SerialName("max_tx_paise") val maxTxPaise: Long? = null,
     @SerialName("allowed_sellers") val allowedSellers: List<String>? = null,
     @SerialName("allowed_purposes") val allowedPurposes: List<String>? = null,
+)
+
+@Serializable
+data class OledDisplayState(
+    val mode: String,
+    val line1: String,
+    val line2: String,
+    @SerialName("remaining_seconds") val remainingSeconds: Int? = null,
+)
+
+@Serializable
+data class TimeLockStatus(
+    @SerialName("server_time") val serverTime: Long,
+    @SerialName("strict_max_seconds") val strictMaxSeconds: Int = 300,
+    @SerialName("active_count") val activeCount: Int = 0,
+    @SerialName("primary_active") val primaryActive: Permission? = null,
+    @SerialName("active_permissions") val activePermissions: List<Permission> = emptyList(),
+    @SerialName("recent_expired") val recentExpired: List<Permission> = emptyList(),
+    @SerialName("ai_can_modify_timer") val aiCanModifyTimer: Boolean = false,
+)
+
+@Serializable
+data class RiskRules(
+    val enabled: Boolean = true,
+    @SerialName("cooling_duration_seconds") val coolingDurationSeconds: Int = 900,
+    @SerialName("high_amount_threshold_paise") val highAmountThresholdPaise: Long = 120_000L,
+    @SerialName("trigger_on_new_seller") val triggerOnNewSeller: Boolean = false,
+    @SerialName("trigger_on_daily_ratio_pct") val triggerOnDailyRatioPct: Int = 0,
+    @SerialName("high_risk_sellers") val highRiskSellers: List<String> = emptyList(),
+    @SerialName("high_risk_purposes") val highRiskPurposes: List<String> = emptyList(),
+    @SerialName("trigger_on_untrusted_note") val triggerOnUntrustedNote: Boolean = false,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class RiskRulesUpdateRequest(
+    val enabled: Boolean? = null,
+    @SerialName("cooling_duration_seconds") val coolingDurationSeconds: Int? = null,
+    @SerialName("high_amount_threshold_paise") val highAmountThresholdPaise: Long? = null,
+    @SerialName("trigger_on_new_seller") val triggerOnNewSeller: Boolean? = null,
+    @SerialName("trigger_on_daily_ratio_pct") val triggerOnDailyRatioPct: Int? = null,
+    @SerialName("high_risk_sellers") val highRiskSellers: List<String>? = null,
+    @SerialName("high_risk_purposes") val highRiskPurposes: List<String>? = null,
+    @SerialName("trigger_on_untrusted_note") val triggerOnUntrustedNote: Boolean? = null,
+)
+
+@Serializable
+data class CoolingPeriod(
+    @SerialName("cooling_id") val coolingId: String,
+    @SerialName("tx_id") val txId: String,
+    @SerialName("agent_id") val agentId: String = "agent01",
+    @SerialName("permission_id") val permissionId: String? = null,
+    @SerialName("permission_status") val permissionStatus: String? = null,
+    @SerialName("permission_expires_at") val permissionExpiresAt: Long? = null,
+    @SerialName("permission_expired") val permissionExpired: Boolean = false,
+    @SerialName("quote_id") val quoteId: String = "",
+    @SerialName("seller_id") val sellerId: String = "redbus_demo",
+    @SerialName("amount_paise") val amountPaise: Long = 0L,
+    val mode: String = "LIMIT",
+    @SerialName("reason_code") val reasonCode: String = "HIGH_RISK_COOLING",
+    @SerialName("risk_reason") val riskReason: String = "",
+    @SerialName("risk_score") val riskScore: Int = 0,
+    @SerialName("triggered_rules") val triggeredRules: List<String> = emptyList(),
+    val status: String = "ACTIVE", // ACTIVE | COMPLETED | CANCELLED | CONSUMED | BLOCKED_EXPIRED
+    @SerialName("duration_seconds") val durationSeconds: Int = 900,
+    @SerialName("started_at") val startedAt: Long = 0L,
+    @SerialName("ends_at") val endsAt: Long = 0L,
+    @SerialName("remaining_seconds") val remainingSeconds: Int = 0,
+    @SerialName("completed_at") val completedAt: Long? = null,
+    @SerialName("cancelled_at") val cancelledAt: Long? = null,
+    @SerialName("cancel_reason") val cancelReason: String? = null,
+    @SerialName("approved_at") val approvedAt: Long? = null,
+    @SerialName("approved_permission_id") val approvedPermissionId: String? = null,
+    @SerialName("requires_new_permission") val requiresNewPermission: Boolean = false,
+)
+
+@Serializable
+data class CoolingListResponse(
+    @SerialName("server_time") val serverTime: Long,
+    @SerialName("cooling_periods") val coolingPeriods: List<CoolingPeriod> = emptyList(),
+    @SerialName("risk_rules") val riskRules: RiskRules = RiskRules(),
+)
+
+@Serializable
+data class CoolingApproveResponse(
+    val cooling: CoolingPeriod,
+    val transaction: TransactionRecord,
+)
+
+@Serializable
+data class SimulateHighRiskResponse(
+    val permission: Permission,
+    @SerialName("quote_id") val quoteId: String,
+    val transaction: TransactionRecord,
+)
+
+@Serializable
+data class RecoveryEvent(
+    @SerialName("recovery_event_id") val recoveryEventId: String,
+    @SerialName("owner_id") val ownerId: String = "owner01",
+    @SerialName("trigger_source") val triggerSource: String = "MANUAL",
+    @SerialName("inspected_count") val inspectedCount: Int = 0,
+    @SerialName("restored_success_count") val restoredSuccessCount: Int = 0,
+    @SerialName("pending_reconciliation_count") val pendingReconciliationCount: Int = 0,
+    @SerialName("uncertain_count") val uncertainCount: Int = 0,
+    val summary: String = "",
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+@Serializable
+data class RecoveryAuditLog(
+    @SerialName("log_id") val logId: String,
+    @SerialName("recovery_event_id") val recoveryEventId: String,
+    @SerialName("tx_id") val txId: String,
+    @SerialName("owner_id") val ownerId: String = "owner01",
+    @SerialName("amount_paise") val amountPaise: Long? = null,
+    @SerialName("seller_id") val sellerId: String? = null,
+    @SerialName("previous_status") val previousStatus: String,
+    @SerialName("ledger_status") val ledgerStatus: String, // DEBIT_CONFIRMED | NO_DEBIT | UNCERTAIN
+    @SerialName("recovered_status") val recoveredStatus: String,
+    @SerialName("ledger_ref") val ledgerRef: String? = null,
+    @SerialName("recovery_reason") val recoveryReason: String = "",
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+@Serializable
+data class IncompleteTx(
+    @SerialName("tx_id") val txId: String,
+    @SerialName("requested_amount_paise") val requestedAmountPaise: Long? = null,
+    @SerialName("requested_seller_id") val requestedSellerId: String? = null,
+    val status: String,
+    @SerialName("ledger_check_status") val ledgerCheckStatus: String? = null,
+    @SerialName("recovery_status") val recoveryStatus: String? = null,
+    @SerialName("recovered_at") val recoveredAt: Long? = null,
+    @SerialName("issued_at") val issuedAt: Long = 0L,
+    val explanation: String = "",
+)
+
+@Serializable
+data class RecoveryStatus(
+    @SerialName("server_time") val serverTime: Long,
+    @SerialName("incomplete_count") val incompleteCount: Int = 0,
+    @SerialName("incomplete_transactions") val incompleteTransactions: List<IncompleteTx> = emptyList(),
+    val events: List<RecoveryEvent> = emptyList(),
+    @SerialName("audit_logs") val auditLogs: List<RecoveryAuditLog> = emptyList(),
+    @SerialName("latest_log") val latestLog: RecoveryAuditLog? = null,
+)
+
+@Serializable
+data class RecoveryRunResponse(
+    @SerialName("recovery_event_id") val recoveryEventId: String? = null,
+    @SerialName("trigger_source") val triggerSource: String = "MANUAL",
+    @SerialName("inspected_count") val inspectedCount: Int = 0,
+    @SerialName("restored_success_count") val restoredSuccessCount: Int = 0,
+    @SerialName("pending_reconciliation_count") val pendingReconciliationCount: Int = 0,
+    @SerialName("uncertain_count") val uncertainCount: Int = 0,
+    val logs: List<RecoveryAuditLog> = emptyList(),
+    val summary: String = "",
+)
+
+@Serializable
+data class SimulateCrashResponse(
+    @SerialName("simulated_stage") val simulatedStage: String,
+    @SerialName("tx_id") val txId: String,
+    @SerialName("crash_error") val crashError: String = "",
+    @SerialName("auto_recovered") val autoRecovered: Boolean = true,
+    val recovery: RecoveryRunResponse? = null,
+    val status: RecoveryStatus,
+    val invariant: BalanceInvariant,
 )

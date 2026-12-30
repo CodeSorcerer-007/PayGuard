@@ -34,7 +34,9 @@ from payguard.policy import (
     PermissionRecord,
     PolicyDecision,
     QuoteRecord,
+    RiskRulesConfig,
     evaluate_payment,
+    evaluate_risk_rules,
 )
 from payguard.protocol import PG2Payload, parse_pg2_payload
 from payguard.reasons import REASON_DESCRIPTIONS, ReasonCode
@@ -49,8 +51,11 @@ from payguard.signer import (
 DEFAULT_STARTING_BALANCE_PAISE = 1_000_000  # ₹10,000.00
 DEFAULT_DAILY_LIMIT_PAISE = 200_000  # ₹2,000.00
 DEFAULT_MAX_TX_PAISE = 200_000  # ₹2,000.00
-DEFAULT_PERMISSION_TTL_S = 300  # 5 min
+DEFAULT_PERMISSION_TTL_S = 300  # 5 min strict digital payment time lock
+STRICT_TIME_LOCK_MAX_S = 300  # 5 min hard ceiling (cannot be extended)
 DEFAULT_REVIEW_TTL_S = 60  # 60 sec
+DEFAULT_COOLING_SECONDS = 900  # 15 min mandatory high-risk cooling period
+DEFAULT_HIGH_AMOUNT_THRESHOLD_PAISE = 120_000  # ₹1,200.00
 
 
 class ServiceError(RuntimeError):
@@ -108,6 +113,8 @@ class PayGuardService:
 
         self._init_lock = threading.Lock()
         self._mode_lock = threading.Lock()
+        self._oled_lock = threading.Lock()
+        self._oled_status_override: dict[str, Any] | None = None
         self._admin_conn = connect_db(self.settings.db_path, init_wal=True)
         apply_migrations(self._admin_conn, self.clock)
         self.audit = AuditLog(self._admin_conn, self.settings.keys_dir, self.settings.checkpoint_path)
@@ -232,8 +239,31 @@ class PayGuardService:
             if fresh_count == 0:
                 self.merchants.issue_demo_catalogue(self.clock)
 
+            # Ensure configurable risk rules exist (never overwrites user-configured rules).
+            with immediate_tx(self._admin_conn):
+                self._admin_conn.execute(
+                    """
+                    INSERT OR IGNORE INTO risk_rules (
+                        owner_id, enabled, cooling_duration_seconds, high_amount_threshold_paise,
+                        trigger_on_new_seller, trigger_on_daily_ratio_pct,
+                        high_risk_sellers_json, high_risk_purposes_json,
+                        trigger_on_untrusted_note, updated_at
+                    ) VALUES (?, 1, ?, ?, 0, 0, '[]', '[]', 0, ?)
+                    """,
+                    (
+                        self.settings.owner_id,
+                        DEFAULT_COOLING_SECONDS,
+                        DEFAULT_HIGH_AMOUNT_THRESHOLD_PAISE,
+                        now,
+                    ),
+                )
+
             # Write initial trust bundle if missing or stale
             self._write_trust_bundle()
+
+        # Reconcile persistent timers & automatically inspect incomplete transactions on startup.
+        self.sweep_timers()
+        self.recover_incomplete_transactions(trigger_source="STARTUP")
 
     def _write_trust_bundle(self) -> dict[str, Any]:
         enrolled = self._get_enrolled_device_row(self._admin_conn)
@@ -869,6 +899,12 @@ class PayGuardService:
         review_seconds: int = DEFAULT_REVIEW_TTL_S,
     ) -> dict[str, Any]:
         validate_paise(amount_paise)
+        if ttl_seconds <= 0 or ttl_seconds > STRICT_TIME_LOCK_MAX_S:
+            raise ServiceError(
+                ReasonCode.INVALID_INPUT,
+                f"Digital Payment Time Lock must be between 1 and {STRICT_TIME_LOCK_MAX_S} seconds (strict 5-minute maximum).",
+                400,
+            )
         now = self.clock.now_ts()
         t_date = travel_date or resolve_tomorrow_ist(now)[0]
 
@@ -1017,13 +1053,18 @@ class PayGuardService:
             d["inclusive_limit"] = bool(d["inclusive_limit"])
             d["remaining_paise"] = int(d["signed_amount_paise"]) - int(d["spent_paise"])
             d["remaining_uses"] = int(d["signed_uses"]) - int(d["used_count"])
+            d["signed_at"] = int(d["signed_at"] or d["issued_at"])
+            d["time_lock_seconds"] = int(d["time_lock_seconds"] or STRICT_TIME_LOCK_MAX_S)
+            d["remaining_seconds"] = max(0, int(d["expires_at"]) - self.clock.now_ts()) if d["status"] == "ACTIVE" else 0
             return d
         finally:
             conn.close()
 
     def list_permissions(self) -> list[dict[str, Any]]:
+        self.sweep_timers()
         conn = self.open_conn()
         try:
+            now = self.clock.now_ts()
             rows = conn.execute(
                 "SELECT * FROM permissions WHERE owner_id = ? ORDER BY issued_at DESC LIMIT 30",
                 (self.settings.owner_id,),
@@ -1034,6 +1075,9 @@ class PayGuardService:
                 d["inclusive_limit"] = bool(d["inclusive_limit"])
                 d["remaining_paise"] = int(d["signed_amount_paise"]) - int(d["spent_paise"])
                 d["remaining_uses"] = int(d["signed_uses"]) - int(d["used_count"])
+                d["signed_at"] = int(d["signed_at"] or d["issued_at"])
+                d["time_lock_seconds"] = int(d["time_lock_seconds"] or STRICT_TIME_LOCK_MAX_S)
+                d["remaining_seconds"] = max(0, int(d["expires_at"]) - now) if d["status"] == "ACTIVE" else 0
                 out.append(d)
             return out
         finally:
@@ -1139,6 +1183,8 @@ class PayGuardService:
         expected_split_fragment: bool = False,
         review_seconds: int = DEFAULT_REVIEW_TTL_S,
         drop_response_after_commit: bool = False,
+        simulate_crash_stage: str | None = None,
+        custom_tx_id: str | None = None,
     ) -> dict[str, Any]:
         mode = mode.upper()
         if mode not in ("LIMIT", "EXACT"):
@@ -1147,6 +1193,11 @@ class PayGuardService:
             raise ServiceError(ReasonCode.INVALID_INPUT, "Idempotency-Key header is required (<=128 chars).")
         if not client_request_id or len(client_request_id) > 128:
             raise ServiceError(ReasonCode.INVALID_INPUT, "client_request_id is required (<=128 chars).")
+        if simulate_crash_stage not in (None, "before_debit", "after_debit", "uncertain"):
+            raise ServiceError(ReasonCode.INVALID_INPUT, "Invalid simulate_crash_stage.")
+
+        # Always enforce authoritative backend timer expiries before evaluating any payment.
+        self.sweep_timers()
 
         req_fp = sha256_hex(
             canonical_json_str(
@@ -1187,7 +1238,7 @@ class PayGuardService:
                     "SELECT tx_id FROM transactions WHERE caller_id = ? AND client_request_id = ?",
                     (caller_id, client_request_id),
                 ).fetchone()
-                tx_id = f"tx_{random_id_hex()[:16]}"
+                tx_id = custom_tx_id or f"tx_{random_id_hex()[:16]}"
                 conn.execute(
                     """
                     INSERT INTO idempotency_keys (
@@ -1281,7 +1332,7 @@ class PayGuardService:
                     review_seconds=review_seconds,
                 )
 
-            # 3. Execute atomic final check & debit under BEGIN IMMEDIATE!
+            # 3. Execute final check, risk cooling check, persistent PROCESSING phase & atomic debit!
             res_dict, ev, oled_info = self._finalize_payment_atomic(
                 conn=conn,
                 tx_id=tx_id,
@@ -1295,6 +1346,7 @@ class PayGuardService:
                 agent_mode=agent_mode,
                 untrusted_excerpt=untrusted_excerpt,
                 expected_split_fragment=expected_split_fragment,
+                simulate_crash_stage=simulate_crash_stage,
             )
 
             if oled_info is not None:
@@ -1577,12 +1629,23 @@ class PayGuardService:
         untrusted_excerpt: str | None,
         expected_split_fragment: bool = False,
         existing_tx_row: bool = False,
+        cooling_override_completed: bool = False,
+        skip_receipt_if_blocked: bool = False,
+        simulate_crash_stage: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]:
-        """Execute final checks + atomic debit inside a single short BEGIN IMMEDIATE transaction."""
+        """Execute final checks, high-risk cooling gate, persistent PROCESSING state & atomic debit."""
         now = self.clock.now_ts()
         oled_info: dict[str, Any] | None = None
         ev: dict[str, Any] | None = None
+        needs_debit = False
+        merchant_rec = None
+        quote_rec = None
+        perm_rec_saved: PermissionRecord | None = None
+        decision_saved: PolicyDecision | None = None
+        policy_snap_saved: dict[str, Any] = {}
+        bal_before_saved = 0
 
+        # Phase 1: Validate policy, cooling rules, and persist PROCESSING (or BLOCKED / COOLING).
         with immediate_tx(conn):
             owner_row = self._get_owner_row(conn)
             owner_state = self._build_owner_policy_state(conn, now)
@@ -1593,6 +1656,7 @@ class PayGuardService:
             quote, note_excerpt, _ = q_pair
             excerpt = untrusted_excerpt if untrusted_excerpt is not None else note_excerpt
             merchant = self.merchants.get_merchant(quote.seller_id, conn=conn)
+            policy_snap = self._policy_snapshot_dict(owner_row)
 
             perm_row: sqlite3.Row | None = None
             if permission_id:
@@ -1622,6 +1686,86 @@ class PayGuardService:
 
             perm_rec = self._permission_from_row(perm_row)
 
+            # Check if an ACTIVE cooling period already blocks this quote (prevent bypass retries).
+            active_cool = None
+            if not cooling_override_completed:
+                active_cool = conn.execute(
+                    """
+                    SELECT * FROM cooling_periods
+                    WHERE owner_id = ? AND quote_id = ? AND status = 'ACTIVE' AND ends_at > ?
+                    LIMIT 1
+                    """,
+                    (self.settings.owner_id, quote.quote_id, now),
+                ).fetchone()
+
+            if active_cool is not None:
+                rem = max(0, int(active_cool["ends_at"]) - now)
+                cool_msg = (
+                    f"COOLING PERIOD ACTIVE: Payment blocked for {rem // 60:02d}:{rem % 60:02d} remaining. "
+                    f"Reason: {active_cool['risk_reason']}"
+                )
+                if not existing_tx_row:
+                    conn.execute(
+                        """
+                        INSERT INTO transactions (
+                            tx_id, caller_id, client_request_id, idempotency_key, task_id,
+                            owner_id, agent_id, permission_id, quote_id, mode, agent_mode,
+                            status, reason_code, explanation, first_mismatch_field,
+                            requested_seller_id, requested_amount_paise, debited_paise,
+                            balance_before_paise, balance_after_paise, ledger_ref,
+                            decision_trace_json, evaluated_json, skipped_json,
+                            policy_snapshot_json, untrusted_excerpt, cooling_id, issued_at, decided_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BLOCKED', ?, ?, 'cooling_period', ?, ?, 0, ?, ?, NULL, ?, ?, '[]', ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            tx_id,
+                            caller_id,
+                            client_request_id,
+                            idempotency_key,
+                            task_id,
+                            self.settings.owner_id,
+                            self.settings.agent_id,
+                            perm_rec.permission_id if perm_rec else None,
+                            quote.quote_id,
+                            mode,
+                            agent_mode,
+                            ReasonCode.COOLING_PERIOD_ACTIVE.value,
+                            cool_msg,
+                            quote.seller_id,
+                            quote.total_paise,
+                            owner_state.balance_paise,
+                            owner_state.balance_paise,
+                            json.dumps([{"check": "cooling_period", "status": "FAIL", "expected": "completed", "actual": f"ACTIVE ({rem}s left)", "reason_code": ReasonCode.COOLING_PERIOD_ACTIVE.value}]),
+                            json.dumps({"cooling_id": active_cool["cooling_id"], "ends_at": int(active_cool["ends_at"]), "remaining_seconds": rem}),
+                            json.dumps(policy_snap),
+                            excerpt,
+                            active_cool["cooling_id"],
+                            now,
+                            now,
+                        ),
+                    )
+                ev = self.audit.append_event_in_tx(
+                    conn,
+                    event_type="PAYMENT_BLOCKED",
+                    owner_id=self.settings.owner_id,
+                    actor=caller_id,
+                    entity_type="transaction",
+                    entity_id=tx_id,
+                    outcome="BLOCKED",
+                    reason_code=ReasonCode.COOLING_PERIOD_ACTIVE.value,
+                    created_at=now,
+                    details={"cooling_id": active_cool["cooling_id"], "quote_id": quote.quote_id, "remaining_seconds": rem},
+                )
+                if not skip_receipt_if_blocked:
+                    self._seal_receipt_for_tx_in_tx(conn, tx_id=tx_id, event=ev, now=now)
+                conn.execute(
+                    "UPDATE idempotency_keys SET status = 'COMPLETED', updated_at = ? WHERE caller_id = ? AND operation = 'submit_payment' AND idem_key = ?",
+                    (now, caller_id, idempotency_key),
+                )
+                res_dict = self._fetch_tx_dict(conn, tx_id)
+                assert res_dict is not None
+                return res_dict, ev, None
+
             # In LIMIT mode, if the grant is already signed and device is healthy we still check key_mismatch/stop;
             # requiring device online protects against stolen/unplugged key during live demo!
             decision: PolicyDecision = evaluate_payment(
@@ -1637,12 +1781,6 @@ class PayGuardService:
             )
 
             bal_before = owner_state.balance_paise
-            bal_after = bal_before
-            debited_paise = 0
-            ledger_ref: str | None = None
-            final_status = "BLOCKED"
-            reason_code = decision.reason_code.value
-            explanation = decision.explanation
 
             # Insert parent transaction row first so ledger_entries FK holds under PRAGMA foreign_keys=ON.
             if not existing_tx_row:
@@ -1679,96 +1817,407 @@ class PayGuardService:
                     ),
                 )
 
-            if decision.allowed and perm_rec is not None and merchant is not None:
+            if not decision.allowed or perm_rec is None or merchant is None:
+                # Immediately BLOCK invalid, tampered, over-limit, unapproved-seller, stopped, or expired requests.
+                conn.execute(
+                    """
+                    UPDATE transactions
+                    SET permission_id = ?, status = 'BLOCKED', reason_code = ?, explanation = ?,
+                        first_mismatch_field = ?, debited_paise = 0, balance_before_paise = ?,
+                        balance_after_paise = ?, ledger_ref = NULL, decision_trace_json = ?,
+                        evaluated_json = ?, skipped_json = ?, policy_snapshot_json = ?,
+                        decided_at = ?
+                    WHERE tx_id = ?
+                    """,
+                    (
+                        perm_rec.permission_id if perm_rec else None,
+                        decision.reason_code.value,
+                        decision.explanation,
+                        decision.first_mismatch_field,
+                        bal_before,
+                        bal_before,
+                        json.dumps(decision.trace),
+                        json.dumps(decision.evaluated),
+                        json.dumps(decision.skipped_checks),
+                        json.dumps(policy_snap),
+                        now,
+                        tx_id,
+                    ),
+                )
+                if decision.reason_code == ReasonCode.EXPIRED:
+                    self._set_oled_override(
+                        "BLOCKED_EXPIRED",
+                        "PAYMENT BLOCKED",
+                        "Permission expired.",
+                        ttl_seconds=120,
+                    )
+                ev = self.audit.append_event_in_tx(
+                    conn,
+                    event_type="PAYMENT_BLOCKED",
+                    owner_id=self.settings.owner_id,
+                    actor=caller_id,
+                    entity_type="transaction",
+                    entity_id=tx_id,
+                    outcome="BLOCKED",
+                    reason_code=decision.reason_code.value,
+                    created_at=now,
+                    details={
+                        "quote_id": quote.quote_id,
+                        "seller_id": quote.seller_id,
+                        "requested_paise": quote.total_paise,
+                        "debited_paise": 0,
+                        "ledger_ref": None,
+                        "permission_id": perm_rec.permission_id if perm_rec else None,
+                        "first_mismatch_field": decision.first_mismatch_field,
+                    },
+                )
+                if not skip_receipt_if_blocked:
+                    self._seal_receipt_for_tx_in_tx(conn, tx_id=tx_id, event=ev, now=now)
+                conn.execute(
+                    "UPDATE idempotency_keys SET status = 'COMPLETED', updated_at = ? WHERE caller_id = ? AND operation = 'submit_payment' AND idem_key = ?",
+                    (now, caller_id, idempotency_key),
+                )
+                res_dict = self._fetch_tx_dict(conn, tx_id)
+                assert res_dict is not None
+                if perm_rec is not None:
+                    oled_info = {
+                        "target_id": perm_rec.permission_id,
+                        "outcome": "BLOCKED",
+                        "debit_paise": 0,
+                        "reason": decision.reason_code.value,
+                    }
+                return res_dict, ev, oled_info
+
+            # Check configurable high-risk rules -> activate independent 15-minute cooling period.
+            if not cooling_override_completed:
+                rules = self._load_risk_rules(conn)
+                prior_paid_count = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS c FROM ledger_entries WHERE owner_id = ? AND seller_id = ?",
+                        (self.settings.owner_id, merchant.seller_id),
+                    ).fetchone()["c"]
+                )
+                risk = evaluate_risk_rules(
+                    rules=rules,
+                    quote=quote,
+                    owner_state=owner_state,
+                    seller_prior_paid_count=prior_paid_count,
+                    untrusted_excerpt=excerpt,
+                )
+                if risk.high_risk:
+                    cooling_id = f"cool_{random_id_hex()[:12]}"
+                    ends_at = now + rules.cooling_duration_seconds
+                    cool_trace = list(decision.trace) + [
+                        {
+                            "check": "high_risk_cooling",
+                            "status": "FAIL",
+                            "expected": "standard_risk",
+                            "actual": f"score={risk.risk_score} rules={','.join(risk.triggered_rules)}",
+                            "reason_code": ReasonCode.HIGH_RISK_COOLING.value,
+                        }
+                    ]
+                    conn.execute(
+                        """
+                        INSERT INTO cooling_periods (
+                            cooling_id, tx_id, owner_id, agent_id, permission_id, quote_id,
+                            seller_id, amount_paise, mode, reason_code, risk_reason, risk_score,
+                            triggered_rules_json, status, duration_seconds, started_at, ends_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)
+                        """,
+                        (
+                            cooling_id,
+                            tx_id,
+                            self.settings.owner_id,
+                            caller_id,
+                            perm_rec.permission_id,
+                            quote.quote_id,
+                            merchant.seller_id,
+                            quote.total_paise,
+                            mode,
+                            ReasonCode.HIGH_RISK_COOLING.value,
+                            risk.reason,
+                            risk.risk_score,
+                            json.dumps(list(risk.triggered_rules)),
+                            rules.cooling_duration_seconds,
+                            now,
+                            ends_at,
+                            now,
+                        ),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE transactions
+                        SET permission_id = ?, status = 'COOLING', reason_code = ?, explanation = ?,
+                            first_mismatch_field = 'risk_rules', debited_paise = 0,
+                            balance_before_paise = ?, balance_after_paise = ?,
+                            decision_trace_json = ?, evaluated_json = ?, skipped_json = ?,
+                            policy_snapshot_json = ?, cooling_id = ?, risk_score = ?, risk_reason = ?
+                        WHERE tx_id = ?
+                        """,
+                        (
+                            perm_rec.permission_id,
+                            ReasonCode.HIGH_RISK_COOLING.value,
+                            f"High-risk payment held for 15-minute cooling period. {risk.reason}",
+                            bal_before,
+                            bal_before,
+                            json.dumps(cool_trace),
+                            json.dumps({**decision.evaluated, "cooling_id": cooling_id, "ends_at": ends_at, "triggered_rules": list(risk.triggered_rules)}),
+                            json.dumps(decision.skipped_checks),
+                            json.dumps(policy_snap),
+                            cooling_id,
+                            risk.risk_score,
+                            risk.reason,
+                            tx_id,
+                        ),
+                    )
+                    ev = self.audit.append_event_in_tx(
+                        conn,
+                        event_type="COOLING_PERIOD_ACTIVATED",
+                        owner_id=self.settings.owner_id,
+                        actor=caller_id,
+                        entity_type="cooling_period",
+                        entity_id=cooling_id,
+                        outcome="COOLING",
+                        reason_code=ReasonCode.HIGH_RISK_COOLING.value,
+                        created_at=now,
+                        details={
+                            "tx_id": tx_id,
+                            "permission_id": perm_rec.permission_id,
+                            "amount_paise": quote.total_paise,
+                            "seller_id": merchant.seller_id,
+                            "risk_score": risk.risk_score,
+                            "triggered_rules": list(risk.triggered_rules),
+                            "ends_at": ends_at,
+                            "duration_seconds": rules.cooling_duration_seconds,
+                        },
+                    )
+                    conn.execute(
+                        "UPDATE idempotency_keys SET status = 'COMPLETED', updated_at = ? WHERE caller_id = ? AND operation = 'submit_payment' AND idem_key = ?",
+                        (now, caller_id, idempotency_key),
+                    )
+                    res_dict = self._fetch_tx_dict(conn, tx_id)
+                    assert res_dict is not None
+                    cool_item = self._cooling_from_row(
+                        conn.execute("SELECT * FROM cooling_periods WHERE cooling_id = ?", (cooling_id,)).fetchone(),
+                        now=now,
+                    )
+                    res_dict["cooling_period"] = cool_item
+                    rem_c = max(0, int(ends_at) - now)
+                    self._set_oled_override(
+                        "COOLING",
+                        "COOLING PERIOD ACTIVE",
+                        f"Remaining: {rem_c // 60:02d}:{rem_c % 60:02d}",
+                        ttl_seconds=max(1, rem_c),
+                    )
+                    return res_dict, ev, None
+
+            # Persist PROCESSING state durably before entering atomic ledger debit (crash-recovery anchor).
+            eval_payload = dict(decision.evaluated)
+            if simulate_crash_stage == "uncertain":
+                eval_payload["uncertain_ledger"] = True
+            conn.execute(
+                """
+                UPDATE transactions
+                SET permission_id = ?, status = 'PROCESSING', reason_code = 'OK',
+                    explanation = 'Processing payment against simulated bank ledger.',
+                    processing_started_at = ?, decision_trace_json = ?, evaluated_json = ?,
+                    skipped_json = ?, policy_snapshot_json = ?,
+                    ledger_check_status = ?
+                WHERE tx_id = ?
+                """,
+                (
+                    perm_rec.permission_id,
+                    now,
+                    json.dumps(decision.trace),
+                    json.dumps(eval_payload),
+                    json.dumps(decision.skipped_checks),
+                    json.dumps(policy_snap),
+                    "UNCERTAIN" if simulate_crash_stage == "uncertain" else None,
+                    tx_id,
+                ),
+            )
+            needs_debit = True
+            merchant_rec = merchant
+            quote_rec = quote
+            perm_rec_saved = perm_rec
+            decision_saved = decision
+            policy_snap_saved = policy_snap
+            bal_before_saved = bal_before
+
+            # Normal production path: keep PROCESSING update + atomic debit inside ONE BEGIN IMMEDIATE
+            # transaction so no concurrent thread can sneak through between Phase 1 and Phase 2.
+            if simulate_crash_stage is None:
                 try:
                     debit = self.ledger.execute_debit_in_tx(
                         conn,
                         tx_id=tx_id,
-                        quote_id=quote.quote_id,
+                        quote_id=quote_rec.quote_id,
                         owner_id=self.settings.owner_id,
-                        permission_id=perm_rec.permission_id,
-                        seller_id=merchant.seller_id,
-                        destination_ref=merchant.destination_ref,
-                        mock_account_id=merchant.mock_account_id,
-                        amount_paise=quote.total_paise,
+                        permission_id=perm_rec_saved.permission_id,
+                        seller_id=merchant_rec.seller_id,
+                        destination_ref=merchant_rec.destination_ref,
+                        mock_account_id=merchant_rec.mock_account_id,
+                        amount_paise=quote_rec.total_paise,
                         committed_at=now,
                     )
-                    ledger_ref = debit.ledger_ref
-                    bal_before = debit.balance_before_paise
-                    bal_after = debit.balance_after_paise
-                    debited_paise = quote.total_paise
-                    final_status = "PAID"
-                    explanation = f"Paid {format_inr_paise(debited_paise)} to {merchant.seller_id} ({merchant.destination_ref}). Ledger ref: {ledger_ref}."
-                except LedgerError:
-                    # Roll back cleanly so no partial write survives!
-                    raise
+                except LedgerError as exc:
+                    err_msg = str(exc)
+                    race_code = (
+                        ReasonCode.REPLAY_DETECTED
+                        if "already marked paid" in err_msg.lower()
+                        else ReasonCode.NO_USES_REMAINING
+                    )
+                    race_trace = list(decision_saved.trace) + [
+                        {
+                            "check": "atomic_ledger_debit",
+                            "status": "FAIL",
+                            "expected": "committed",
+                            "actual": err_msg,
+                            "reason_code": race_code.value,
+                        }
+                    ]
+                    conn.execute(
+                        """
+                        UPDATE transactions
+                        SET status = 'BLOCKED', reason_code = ?, explanation = ?,
+                            first_mismatch_field = 'uses', debited_paise = 0,
+                            balance_before_paise = ?, balance_after_paise = ?,
+                            ledger_check_status = 'NO_DEBIT',
+                            decision_trace_json = ?, decided_at = ?
+                        WHERE tx_id = ?
+                        """,
+                        (
+                            race_code.value,
+                            err_msg,
+                            bal_before_saved,
+                            bal_before_saved,
+                            json.dumps(race_trace),
+                            now,
+                            tx_id,
+                        ),
+                    )
+                    ev = self.audit.append_event_in_tx(
+                        conn,
+                        event_type="PAYMENT_BLOCKED",
+                        owner_id=self.settings.owner_id,
+                        actor=caller_id,
+                        entity_type="transaction",
+                        entity_id=tx_id,
+                        outcome="BLOCKED",
+                        reason_code=race_code.value,
+                        created_at=now,
+                        details={"race_detail": err_msg, "quote_id": quote_rec.quote_id, "permission_id": perm_rec_saved.permission_id},
+                    )
+                    if not skip_receipt_if_blocked:
+                        self._seal_receipt_for_tx_in_tx(conn, tx_id=tx_id, event=ev, now=now)
+                    conn.execute(
+                        "UPDATE idempotency_keys SET status = 'COMPLETED', updated_at = ? WHERE caller_id = ? AND operation = 'submit_payment' AND idem_key = ?",
+                        (now, caller_id, idempotency_key),
+                    )
+                    res_dict = self._fetch_tx_dict(conn, tx_id)
+                    assert res_dict is not None
+                    return res_dict, ev, {
+                        "target_id": perm_rec_saved.permission_id,
+                        "outcome": "BLOCKED",
+                        "debit_paise": 0,
+                        "reason": race_code.value,
+                    }
 
-            policy_snap = self._policy_snapshot_dict(owner_row)
-
-            conn.execute(
-                """
-                UPDATE transactions
-                SET permission_id = ?, status = ?, reason_code = ?, explanation = ?,
-                    first_mismatch_field = ?, debited_paise = ?, balance_before_paise = ?,
-                    balance_after_paise = ?, ledger_ref = ?, decision_trace_json = ?,
-                    evaluated_json = ?, skipped_json = ?, policy_snapshot_json = ?,
-                    decided_at = ?
-                WHERE tx_id = ?
-                """,
-                (
-                    perm_rec.permission_id if perm_rec else None,
-                    final_status,
-                    reason_code,
-                    explanation,
-                    decision.first_mismatch_field,
-                    debited_paise,
-                    bal_before,
-                    bal_after,
-                    ledger_ref,
-                    json.dumps(decision.trace),
-                    json.dumps(decision.evaluated),
-                    json.dumps(decision.skipped_checks),
-                    json.dumps(policy_snap),
-                    now,
-                    tx_id,
-                ),
-            )
-
-            ev = self.audit.append_event_in_tx(
-                conn,
-                event_type="PAYMENT_PAID" if final_status == "PAID" else "PAYMENT_BLOCKED",
-                owner_id=self.settings.owner_id,
-                actor=caller_id,
-                entity_type="transaction",
-                entity_id=tx_id,
-                outcome=final_status,
-                reason_code=reason_code,
-                created_at=now,
-                details={
-                    "quote_id": quote.quote_id,
-                    "seller_id": quote.seller_id,
-                    "requested_paise": quote.total_paise,
-                    "debited_paise": debited_paise,
-                    "ledger_ref": ledger_ref,
-                    "permission_id": perm_rec.permission_id if perm_rec else None,
-                    "first_mismatch_field": decision.first_mismatch_field,
-                },
-            )
-            self._seal_receipt_for_tx_in_tx(conn, tx_id=tx_id, event=ev, now=now)
-            conn.execute(
-                "UPDATE idempotency_keys SET status = 'COMPLETED', updated_at = ? WHERE caller_id = ? AND operation = 'submit_payment' AND idem_key = ?",
-                (now, caller_id, idempotency_key),
-            )
-            res_dict = self._fetch_tx_dict(conn, tx_id)
-            assert res_dict is not None
-            if perm_rec is not None:
-                oled_info = {
-                    "target_id": perm_rec.permission_id,
-                    "outcome": "PAID" if final_status == "PAID" else "BLOCKED",
+                ledger_ref = debit.ledger_ref
+                bal_before = debit.balance_before_paise
+                bal_after = debit.balance_after_paise
+                debited_paise = quote_rec.total_paise
+                final_status = "PAID"
+                reason_code = decision_saved.reason_code.value
+                explanation = f"Paid {format_inr_paise(debited_paise)} to {merchant_rec.seller_id} ({merchant_rec.destination_ref}). Ledger ref: {ledger_ref}."
+                conn.execute(
+                    """
+                    UPDATE transactions
+                    SET permission_id = ?, status = ?, reason_code = ?, explanation = ?,
+                        first_mismatch_field = NULL, debited_paise = ?, balance_before_paise = ?,
+                        balance_after_paise = ?, ledger_ref = ?, ledger_check_status = 'DEBIT_CONFIRMED',
+                        decision_trace_json = ?, evaluated_json = ?, skipped_json = ?,
+                        policy_snapshot_json = ?, decided_at = ?
+                    WHERE tx_id = ?
+                    """,
+                    (
+                        perm_rec_saved.permission_id,
+                        final_status,
+                        reason_code,
+                        explanation,
+                        debited_paise,
+                        bal_before,
+                        bal_after,
+                        ledger_ref,
+                        json.dumps(decision_saved.trace),
+                        json.dumps(decision_saved.evaluated),
+                        json.dumps(decision_saved.skipped_checks),
+                        json.dumps(policy_snap_saved),
+                        now,
+                        tx_id,
+                    ),
+                )
+                ev = self.audit.append_event_in_tx(
+                    conn,
+                    event_type="PAYMENT_PAID",
+                    owner_id=self.settings.owner_id,
+                    actor=caller_id,
+                    entity_type="transaction",
+                    entity_id=tx_id,
+                    outcome=final_status,
+                    reason_code=reason_code,
+                    created_at=now,
+                    details={
+                        "quote_id": quote_rec.quote_id,
+                        "seller_id": quote_rec.seller_id,
+                        "requested_paise": quote_rec.total_paise,
+                        "debited_paise": debited_paise,
+                        "ledger_ref": ledger_ref,
+                        "permission_id": perm_rec_saved.permission_id,
+                        "first_mismatch_field": None,
+                    },
+                )
+                self._seal_receipt_for_tx_in_tx(conn, tx_id=tx_id, event=ev, now=now)
+                conn.execute(
+                    "UPDATE idempotency_keys SET status = 'COMPLETED', updated_at = ? WHERE caller_id = ? AND operation = 'submit_payment' AND idem_key = ?",
+                    (now, caller_id, idempotency_key),
+                )
+                res_dict = self._fetch_tx_dict(conn, tx_id)
+                assert res_dict is not None
+                return res_dict, ev, {
+                    "target_id": perm_rec_saved.permission_id,
+                    "outcome": "PAID",
                     "debit_paise": debited_paise,
                     "reason": reason_code,
                 }
-        return res_dict, ev, oled_info
+
+        # Simulated crash hooks for automated recovery tests (only when explicitly requested).
+        if simulate_crash_stage == "before_debit":
+            raise RuntimeError("Simulated backend crash BEFORE ledger debit.")
+        if simulate_crash_stage == "uncertain":
+            raise RuntimeError("Simulated backend crash with UNCERTAIN ledger outcome.")
+
+        assert needs_debit and merchant_rec is not None and quote_rec is not None and perm_rec_saved is not None and decision_saved is not None
+
+        # Phase 2 (crash simulation only): commit ledger debit WITHOUT updating tx to PAID
+        # so startup recovery detects the committed debit and restores SUCCESS without double-debiting!
+        if simulate_crash_stage == "after_debit":
+            with immediate_tx(conn):
+                self.ledger.execute_debit_in_tx(
+                    conn,
+                    tx_id=tx_id,
+                    quote_id=quote_rec.quote_id,
+                    owner_id=self.settings.owner_id,
+                    permission_id=perm_rec_saved.permission_id,
+                    seller_id=merchant_rec.seller_id,
+                    destination_ref=merchant_rec.destination_ref,
+                    mock_account_id=merchant_rec.mock_account_id,
+                    amount_paise=quote_rec.total_paise,
+                    committed_at=now,
+                )
+            raise RuntimeError("Simulated backend crash AFTER ledger debit before transaction finalization.")
+
+        raise RuntimeError(f"Unsupported simulate_crash_stage: {simulate_crash_stage}")
 
     def _seal_receipt_for_tx_in_tx(
         self,
@@ -1931,6 +2380,7 @@ class PayGuardService:
                     if cur.rowcount != 1:
                         return
                     perm_id = f"prm_{parsed.id[:16]}"
+                    time_lock_s = min(max(1, int(parsed.expires_at - parsed.issued_at)), STRICT_TIME_LOCK_MAX_S)
                     conn.execute(
                         """
                         INSERT INTO permissions (
@@ -1939,8 +2389,8 @@ class PayGuardService:
                             origin, destination, travel_date, passengers, currency,
                             signed_amount_paise, inclusive_limit, signed_uses, spent_paise,
                             used_count, quote_sha256, payload_ascii, signature_hex,
-                            policy_version, status, issued_at, expires_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, 0, 0, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+                            policy_version, status, issued_at, signed_at, time_lock_seconds, expires_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, 0, 0, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)
                         """,
                         (
                             perm_id,
@@ -1966,6 +2416,8 @@ class PayGuardService:
                             sig_hex,
                             int(owner_row["policy_version"]),
                             parsed.issued_at,
+                            now,
+                            time_lock_s,
                             parsed.expires_at,
                         ),
                     )
@@ -2003,6 +2455,14 @@ class PayGuardService:
 
             if ev is not None:
                 self._broadcast_event(ev)
+                if ev.get("event_type") == "PERMISSION_SIGNED":
+                    rem = max(0, int(parsed.expires_at) - now)
+                    self._set_oled_override(
+                        "TIME_LOCK",
+                        "TIME LOCK ACTIVE",
+                        f"Remaining: {rem // 60:02d}:{rem % 60:02d}",
+                        ttl_seconds=max(1, rem),
+                    )
 
             if exact_tx_to_finalize is not None:
                 res_dict, ev2, oled2 = self._finalize_payment_atomic(
@@ -2486,3 +2946,903 @@ class PayGuardService:
             return check_balance_invariant(conn, self.settings.owner_id)
         finally:
             conn.close()
+
+    # =========================================================================
+    # FEATURE 1, 2 & 3: Time Lock (5m), Cooling Period (15m) & Recovery Mode
+    # =========================================================================
+
+    def _set_oled_override(self, mode: str, line1: str, line2: str, *, ttl_seconds: int = 30) -> None:
+        now = self.clock.now_ts()
+        with self._oled_lock:
+            self._oled_status_override = {
+                "mode": mode,
+                "line1": line1,
+                "line2": line2,
+                "until_ts": now + ttl_seconds,
+                "set_at": now,
+            }
+        try:
+            self.transport.send_status(mode, line1, line2)
+        except Exception:
+            pass
+
+    def _load_risk_rules(self, conn: sqlite3.Connection) -> RiskRulesConfig:
+        row = conn.execute(
+            "SELECT * FROM risk_rules WHERE owner_id = ?", (self.settings.owner_id,)
+        ).fetchone()
+        if row is None:
+            return RiskRulesConfig()
+        return RiskRulesConfig(
+            enabled=bool(row["enabled"]),
+            cooling_duration_seconds=int(row["cooling_duration_seconds"]),
+            high_amount_threshold_paise=int(row["high_amount_threshold_paise"]),
+            trigger_on_new_seller=bool(row["trigger_on_new_seller"]),
+            trigger_on_daily_ratio_pct=int(row["trigger_on_daily_ratio_pct"]),
+            high_risk_sellers=tuple(json.loads(row["high_risk_sellers_json"])),
+            high_risk_purposes=tuple(json.loads(row["high_risk_purposes_json"])),
+            trigger_on_untrusted_note=bool(row["trigger_on_untrusted_note"]),
+        )
+
+    def get_risk_rules(self) -> dict[str, Any]:
+        conn = self.open_conn()
+        try:
+            row = conn.execute(
+                "SELECT * FROM risk_rules WHERE owner_id = ?", (self.settings.owner_id,)
+            ).fetchone()
+            if row is None:
+                return {
+                    "enabled": True,
+                    "cooling_duration_seconds": DEFAULT_COOLING_SECONDS,
+                    "high_amount_threshold_paise": DEFAULT_HIGH_AMOUNT_THRESHOLD_PAISE,
+                    "trigger_on_new_seller": False,
+                    "trigger_on_daily_ratio_pct": 0,
+                    "high_risk_sellers": [],
+                    "high_risk_purposes": [],
+                    "trigger_on_untrusted_note": False,
+                    "updated_at": self.clock.now_ts(),
+                }
+            return {
+                "enabled": bool(row["enabled"]),
+                "cooling_duration_seconds": int(row["cooling_duration_seconds"]),
+                "high_amount_threshold_paise": int(row["high_amount_threshold_paise"]),
+                "trigger_on_new_seller": bool(row["trigger_on_new_seller"]),
+                "trigger_on_daily_ratio_pct": int(row["trigger_on_daily_ratio_pct"]),
+                "high_risk_sellers": json.loads(row["high_risk_sellers_json"]),
+                "high_risk_purposes": json.loads(row["high_risk_purposes_json"]),
+                "trigger_on_untrusted_note": bool(row["trigger_on_untrusted_note"]),
+                "updated_at": int(row["updated_at"]),
+            }
+        finally:
+            conn.close()
+
+    def update_risk_rules(
+        self,
+        *,
+        enabled: bool | None = None,
+        cooling_duration_seconds: int | None = None,
+        high_amount_threshold_paise: int | None = None,
+        trigger_on_new_seller: bool | None = None,
+        trigger_on_daily_ratio_pct: int | None = None,
+        high_risk_sellers: list[str] | None = None,
+        high_risk_purposes: list[str] | None = None,
+        trigger_on_untrusted_note: bool | None = None,
+    ) -> dict[str, Any]:
+        now = self.clock.now_ts()
+        conn = self.open_conn()
+        try:
+            with immediate_tx(conn):
+                cur = self._load_risk_rules(conn)
+                new_enabled = cur.enabled if enabled is None else bool(enabled)
+                new_dur = cur.cooling_duration_seconds if cooling_duration_seconds is None else int(cooling_duration_seconds)
+                if new_dur < 60 or new_dur > 86400:
+                    raise ServiceError(ReasonCode.INVALID_INPUT, "Cooling duration must be between 60 and 86400 seconds.", 400)
+                new_thresh = cur.high_amount_threshold_paise if high_amount_threshold_paise is None else validate_paise(int(high_amount_threshold_paise))
+                new_seller_flag = cur.trigger_on_new_seller if trigger_on_new_seller is None else bool(trigger_on_new_seller)
+                new_ratio = cur.trigger_on_daily_ratio_pct if trigger_on_daily_ratio_pct is None else int(trigger_on_daily_ratio_pct)
+                if new_ratio < 0 or new_ratio > 100:
+                    raise ServiceError(ReasonCode.INVALID_INPUT, "Daily ratio percent must be 0..100.", 400)
+                new_sellers = list(cur.high_risk_sellers) if high_risk_sellers is None else [s.strip() for s in high_risk_sellers if s.strip()]
+                new_purposes = list(cur.high_risk_purposes) if high_risk_purposes is None else [p.strip().upper() for p in high_risk_purposes if p.strip()]
+                new_note = cur.trigger_on_untrusted_note if trigger_on_untrusted_note is None else bool(trigger_on_untrusted_note)
+
+                conn.execute(
+                    """
+                    INSERT INTO risk_rules (
+                        owner_id, enabled, cooling_duration_seconds, high_amount_threshold_paise,
+                        trigger_on_new_seller, trigger_on_daily_ratio_pct,
+                        high_risk_sellers_json, high_risk_purposes_json,
+                        trigger_on_untrusted_note, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(owner_id) DO UPDATE SET
+                        enabled = excluded.enabled,
+                        cooling_duration_seconds = excluded.cooling_duration_seconds,
+                        high_amount_threshold_paise = excluded.high_amount_threshold_paise,
+                        trigger_on_new_seller = excluded.trigger_on_new_seller,
+                        trigger_on_daily_ratio_pct = excluded.trigger_on_daily_ratio_pct,
+                        high_risk_sellers_json = excluded.high_risk_sellers_json,
+                        high_risk_purposes_json = excluded.high_risk_purposes_json,
+                        trigger_on_untrusted_note = excluded.trigger_on_untrusted_note,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        self.settings.owner_id,
+                        1 if new_enabled else 0,
+                        new_dur,
+                        new_thresh,
+                        1 if new_seller_flag else 0,
+                        new_ratio,
+                        json.dumps(new_sellers),
+                        json.dumps(new_purposes),
+                        1 if new_note else 0,
+                        now,
+                    ),
+                )
+                ev = self.audit.append_event_in_tx(
+                    conn,
+                    event_type="RISK_RULES_UPDATED",
+                    owner_id=self.settings.owner_id,
+                    actor=self.settings.owner_id,
+                    entity_type="risk_rules",
+                    entity_id=self.settings.owner_id,
+                    outcome="OK",
+                    reason_code=ReasonCode.OK.value,
+                    created_at=now,
+                    details={
+                        "enabled": new_enabled,
+                        "cooling_duration_seconds": new_dur,
+                        "high_amount_threshold_paise": new_thresh,
+                        "trigger_on_new_seller": new_seller_flag,
+                        "trigger_on_daily_ratio_pct": new_ratio,
+                        "high_risk_sellers": new_sellers,
+                        "high_risk_purposes": new_purposes,
+                        "trigger_on_untrusted_note": new_note,
+                    },
+                )
+            self._broadcast_event(ev)
+            return self.get_risk_rules()
+        finally:
+            conn.close()
+
+    def _cooling_from_row(self, row: sqlite3.Row | None, *, now: int, perm_status_map: dict[str, tuple[str, int]] | None = None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        pid = row["permission_id"]
+        perm_status = None
+        perm_expires_at = None
+        perm_expired = False
+        if pid and perm_status_map is not None and pid in perm_status_map:
+            perm_status, perm_expires_at = perm_status_map[pid]
+            perm_expired = (perm_status == "EXPIRED") or (now >= perm_expires_at)
+        rem = max(0, int(row["ends_at"]) - now) if row["status"] == "ACTIVE" else 0
+        return {
+            "cooling_id": row["cooling_id"],
+            "tx_id": row["tx_id"],
+            "agent_id": row["agent_id"],
+            "permission_id": pid,
+            "permission_status": perm_status,
+            "permission_expires_at": perm_expires_at,
+            "permission_expired": perm_expired,
+            "quote_id": row["quote_id"],
+            "seller_id": row["seller_id"],
+            "amount_paise": int(row["amount_paise"]),
+            "mode": row["mode"],
+            "reason_code": row["reason_code"],
+            "risk_reason": row["risk_reason"],
+            "risk_score": int(row["risk_score"]),
+            "triggered_rules": json.loads(row["triggered_rules_json"]),
+            "status": row["status"],
+            "duration_seconds": int(row["duration_seconds"]),
+            "started_at": int(row["started_at"]),
+            "ends_at": int(row["ends_at"]),
+            "remaining_seconds": rem,
+            "completed_at": row["completed_at"],
+            "cancelled_at": row["cancelled_at"],
+            "cancel_reason": row["cancel_reason"],
+            "approved_at": row["approved_at"],
+            "approved_permission_id": row["approved_permission_id"],
+            "requires_new_permission": bool(perm_expired and row["status"] in ("ACTIVE", "COMPLETED", "BLOCKED_EXPIRED")),
+        }
+
+    def sweep_timers(self) -> dict[str, Any]:
+        """Authoritatively expire 5-min permissions & complete 15-min cooling periods using backend time."""
+        now = self.clock.now_ts()
+        events_to_broadcast: list[dict[str, Any]] = []
+        expired_perms: list[str] = []
+        completed_coolings: list[str] = []
+
+        conn = self.open_conn()
+        try:
+            due_perms = conn.execute(
+                "SELECT permission_id FROM permissions WHERE owner_id = ? AND status = 'ACTIVE' AND expires_at <= ?",
+                (self.settings.owner_id, now),
+            ).fetchall()
+            due_coolings = conn.execute(
+                "SELECT cooling_id, tx_id, permission_id FROM cooling_periods WHERE owner_id = ? AND status = 'ACTIVE' AND ends_at <= ?",
+                (self.settings.owner_id, now),
+            ).fetchall()
+            if not due_perms and not due_coolings:
+                return {"expired_permissions": [], "completed_coolings": [], "server_time": now}
+
+            with immediate_tx(conn):
+                for pr in due_perms:
+                    pid = str(pr["permission_id"])
+                    cur = conn.execute(
+                        """
+                        UPDATE permissions
+                        SET status = 'EXPIRED', expired_at = ?
+                        WHERE permission_id = ? AND owner_id = ? AND status = 'ACTIVE' AND expires_at <= ?
+                        """,
+                        (now, pid, self.settings.owner_id, now),
+                    )
+                    if cur.rowcount == 1:
+                        expired_perms.append(pid)
+                        ev = self.audit.append_event_in_tx(
+                            conn,
+                            event_type="PERMISSION_EXPIRED",
+                            owner_id=self.settings.owner_id,
+                            actor="system_clock",
+                            entity_type="permission",
+                            entity_id=pid,
+                            outcome="EXPIRED",
+                            reason_code=ReasonCode.EXPIRED.value,
+                            created_at=now,
+                            details={"note": "Strict 5-minute Digital Payment Time Lock expired."},
+                        )
+                        events_to_broadcast.append(ev)
+
+                for cr in due_coolings:
+                    cid = str(cr["cooling_id"])
+                    perm_exp = False
+                    if cr["permission_id"]:
+                        pr_row = conn.execute(
+                            "SELECT status, expires_at FROM permissions WHERE permission_id = ?",
+                            (cr["permission_id"],),
+                        ).fetchone()
+                        if pr_row is not None:
+                            perm_exp = (pr_row["status"] == "EXPIRED") or (now >= int(pr_row["expires_at"]))
+                    cur = conn.execute(
+                        """
+                        UPDATE cooling_periods
+                        SET status = 'COMPLETED', completed_at = ?, updated_at = ?
+                        WHERE cooling_id = ? AND owner_id = ? AND status = 'ACTIVE' AND ends_at <= ?
+                        """,
+                        (now, now, cid, self.settings.owner_id, now),
+                    )
+                    if cur.rowcount == 1:
+                        completed_coolings.append(cid)
+                        ev = self.audit.append_event_in_tx(
+                            conn,
+                            event_type="COOLING_PERIOD_COMPLETED",
+                            owner_id=self.settings.owner_id,
+                            actor="system_clock",
+                            entity_type="cooling_period",
+                            entity_id=cid,
+                            outcome="COMPLETED",
+                            reason_code=ReasonCode.OK.value,
+                            created_at=now,
+                            details={
+                                "tx_id": cr["tx_id"],
+                                "permission_id": cr["permission_id"],
+                                "original_permission_expired": perm_exp,
+                                "auto_executed": False,
+                                "note": "Cooling completed. Fresh owner approval required before execution.",
+                            },
+                        )
+                        events_to_broadcast.append(ev)
+        finally:
+            conn.close()
+
+        if expired_perms:
+            self._set_oled_override(
+                "BLOCKED_EXPIRED",
+                "PAYMENT BLOCKED",
+                "Permission expired.",
+                ttl_seconds=60,
+            )
+        for ev in events_to_broadcast:
+            self._broadcast_event(ev)
+        return {
+            "expired_permissions": expired_perms,
+            "completed_coolings": completed_coolings,
+            "server_time": now,
+        }
+
+    def get_timelock_status(self) -> dict[str, Any]:
+        self.sweep_timers()
+        now = self.clock.now_ts()
+        perms = self.list_permissions()
+        active = [p for p in perms if p["status"] == "ACTIVE" and p["remaining_seconds"] > 0]
+        active.sort(key=lambda p: p["expires_at"])
+        primary = active[0] if active else None
+        return {
+            "server_time": now,
+            "strict_max_seconds": STRICT_TIME_LOCK_MAX_S,
+            "active_count": len(active),
+            "primary_active": primary,
+            "active_permissions": active,
+            "recent_expired": [p for p in perms if p["status"] == "EXPIRED"][:10],
+            "ai_can_modify_timer": False,
+        }
+
+    def list_cooling_periods(self) -> list[dict[str, Any]]:
+        self.sweep_timers()
+        now = self.clock.now_ts()
+        conn = self.open_conn()
+        try:
+            perm_rows = conn.execute(
+                "SELECT permission_id, status, expires_at FROM permissions WHERE owner_id = ?",
+                (self.settings.owner_id,),
+            ).fetchall()
+            pmap = {str(r["permission_id"]): (str(r["status"]), int(r["expires_at"])) for r in perm_rows}
+            rows = conn.execute(
+                "SELECT * FROM cooling_periods WHERE owner_id = ? ORDER BY started_at DESC LIMIT 40",
+                (self.settings.owner_id,),
+            ).fetchall()
+            return [c for r in rows if (c := self._cooling_from_row(r, now=now, perm_status_map=pmap)) is not None]
+        finally:
+            conn.close()
+
+    def get_cooling_period(self, cooling_id: str) -> dict[str, Any]:
+        self.sweep_timers()
+        now = self.clock.now_ts()
+        conn = self.open_conn()
+        try:
+            row = conn.execute(
+                "SELECT * FROM cooling_periods WHERE cooling_id = ? AND owner_id = ?",
+                (cooling_id, self.settings.owner_id),
+            ).fetchone()
+            if row is None:
+                raise ServiceError(ReasonCode.NOT_FOUND, f"Cooling period {cooling_id} not found.", 404)
+            perm_rows = conn.execute(
+                "SELECT permission_id, status, expires_at FROM permissions WHERE owner_id = ?",
+                (self.settings.owner_id,),
+            ).fetchall()
+            pmap = {str(r["permission_id"]): (str(r["status"]), int(r["expires_at"])) for r in perm_rows}
+            item = self._cooling_from_row(row, now=now, perm_status_map=pmap)
+            assert item is not None
+            return item
+        finally:
+            conn.close()
+
+    def cancel_cooling_period(self, cooling_id: str, *, reason: str = "Owner cancelled payment during cooling period.") -> dict[str, Any]:
+        self.sweep_timers()
+        now = self.clock.now_ts()
+        conn = self.open_conn()
+        try:
+            with immediate_tx(conn):
+                row = conn.execute(
+                    "SELECT * FROM cooling_periods WHERE cooling_id = ? AND owner_id = ?",
+                    (cooling_id, self.settings.owner_id),
+                ).fetchone()
+                if row is None:
+                    raise ServiceError(ReasonCode.NOT_FOUND, f"Cooling period {cooling_id} not found.", 404)
+                if row["status"] in ("CANCELLED", "CONSUMED"):
+                    raise ServiceError(ReasonCode.INVALID_INPUT, f"Cooling period already {row['status']}.", 409)
+                conn.execute(
+                    """
+                    UPDATE cooling_periods
+                    SET status = 'CANCELLED', cancelled_at = ?, cancel_reason = ?, updated_at = ?
+                    WHERE cooling_id = ?
+                    """,
+                    (now, reason, now, cooling_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE transactions
+                    SET status = 'CANCELLED', reason_code = ?, explanation = ?, decided_at = ?
+                    WHERE tx_id = ?
+                    """,
+                    (ReasonCode.COOLING_CANCELLED.value, reason, now, row["tx_id"]),
+                )
+                ev = self.audit.append_event_in_tx(
+                    conn,
+                    event_type="COOLING_PERIOD_CANCELLED",
+                    owner_id=self.settings.owner_id,
+                    actor=self.settings.owner_id,
+                    entity_type="cooling_period",
+                    entity_id=cooling_id,
+                    outcome="CANCELLED",
+                    reason_code=ReasonCode.COOLING_CANCELLED.value,
+                    created_at=now,
+                    details={"tx_id": row["tx_id"], "reason": reason},
+                )
+                self._seal_receipt_for_tx_in_tx(conn, tx_id=row["tx_id"], event=ev, now=now)
+            self._broadcast_event(ev)
+            return self.get_cooling_period(cooling_id)
+        finally:
+            conn.close()
+
+    def approve_cooling_period(self, cooling_id: str, *, permission_id: str | None = None) -> dict[str, Any]:
+        """Fresh owner approval after 15-min cooling completes. Never bypasses cooling or expired 5-min permissions."""
+        self.sweep_timers()
+        now = self.clock.now_ts()
+        conn = self.open_conn()
+        try:
+            row = conn.execute(
+                "SELECT * FROM cooling_periods WHERE cooling_id = ? AND owner_id = ?",
+                (cooling_id, self.settings.owner_id),
+            ).fetchone()
+            if row is None:
+                raise ServiceError(ReasonCode.NOT_FOUND, f"Cooling period {cooling_id} not found.", 404)
+            if row["status"] == "ACTIVE":
+                rem = max(0, int(row["ends_at"]) - now)
+                raise ServiceError(
+                    ReasonCode.COOLING_PERIOD_ACTIVE,
+                    f"Cooling period is still active ({rem // 60:02d}:{rem % 60:02d} remaining). Cannot bypass or shorten cooling period.",
+                    409,
+                )
+            if row["status"] not in ("COMPLETED", "BLOCKED_EXPIRED"):
+                raise ServiceError(ReasonCode.INVALID_INPUT, f"Cooling period cannot be approved in status {row['status']}.", 409)
+
+            tx_row = conn.execute("SELECT * FROM transactions WHERE tx_id = ?", (row["tx_id"],)).fetchone()
+            if tx_row is None:
+                raise ServiceError(ReasonCode.NOT_FOUND, "Underlying transaction not found.", 404)
+
+            target_perm_id = permission_id or row["permission_id"]
+
+            res_dict, ev, oled_info = self._finalize_payment_atomic(
+                conn=conn,
+                tx_id=row["tx_id"],
+                caller_id=tx_row["caller_id"],
+                idempotency_key=tx_row["idempotency_key"],
+                client_request_id=tx_row["client_request_id"],
+                quote_id=row["quote_id"],
+                mode=row["mode"],
+                task_id=tx_row["task_id"],
+                permission_id=target_perm_id,
+                agent_mode=tx_row["agent_mode"],
+                untrusted_excerpt=tx_row["untrusted_excerpt"],
+                existing_tx_row=True,
+                cooling_override_completed=True,
+                skip_receipt_if_blocked=True,
+            )
+
+            with immediate_tx(conn):
+                if res_dict["status"] == "PAID":
+                    conn.execute(
+                        """
+                        UPDATE cooling_periods
+                        SET status = 'CONSUMED', approved_at = ?, approved_permission_id = ?, updated_at = ?
+                        WHERE cooling_id = ?
+                        """,
+                        (now, target_perm_id, now, cooling_id),
+                    )
+                elif res_dict["reason_code"] == ReasonCode.EXPIRED.value:
+                    conn.execute(
+                        """
+                        UPDATE cooling_periods
+                        SET status = 'BLOCKED_EXPIRED', updated_at = ?
+                        WHERE cooling_id = ?
+                        """,
+                        (now, cooling_id),
+                    )
+
+            if oled_info is not None:
+                self.transport.send_result(
+                    oled_info["target_id"],
+                    res_dict["tx_id"],
+                    oled_info["outcome"],
+                    oled_info["debit_paise"],
+                    oled_info["reason"],
+                )
+            if ev is not None:
+                self._broadcast_event(ev, {"cooling_id": cooling_id, "tx_id": res_dict["tx_id"], "status": res_dict["status"]})
+
+            return {
+                "cooling": self.get_cooling_period(cooling_id),
+                "transaction": res_dict,
+            }
+        finally:
+            conn.close()
+
+    def recover_incomplete_transactions(self, *, trigger_source: str = "MANUAL") -> dict[str, Any]:
+        """Inspect incomplete transactions against the real simulated bank ledger on startup/restart.
+
+        - Debit confirmed in ledger_entries -> restore as PAID (SUCCESS_RESTORED) without debiting again.
+        - No debit confirmed -> mark PENDING_RECONCILIATION without auto-retrying or debiting.
+        - Uncertain / conflicting -> mark UNRESOLVED (UNCERTAIN_DO_NOT_RETRY) without auto-retrying.
+        """
+        now = self.clock.now_ts()
+        conn = self.open_conn()
+        logs_created: list[dict[str, Any]] = []
+        ev_list: list[dict[str, Any]] = []
+        recovery_event_id = f"rec_{random_id_hex()[:12]}"
+        restored = 0
+        pending_rec = 0
+        uncertain = 0
+
+        try:
+            incomplete = conn.execute(
+                """
+                SELECT * FROM transactions
+                WHERE owner_id = ?
+                  AND (
+                    status IN ('PROCESSING', 'REQUESTED')
+                    OR (status = 'UNRESOLVED' AND recovery_status IS NULL)
+                  )
+                ORDER BY issued_at ASC, rowid ASC
+                """,
+                (self.settings.owner_id,),
+            ).fetchall()
+
+            if incomplete:
+                self._set_oled_override(
+                    "RECOVERY_CHECKING",
+                    "RECOVERY MODE",
+                    "Checking transaction...",
+                    ttl_seconds=30,
+                )
+
+            if not incomplete and trigger_source == "STARTUP":
+                return {
+                    "recovery_event_id": None,
+                    "trigger_source": trigger_source,
+                    "inspected_count": 0,
+                    "restored_success_count": 0,
+                    "pending_reconciliation_count": 0,
+                    "uncertain_count": 0,
+                    "logs": [],
+                    "summary": "No incomplete transactions detected on startup.",
+                }
+
+            with immediate_tx(conn):
+                conn.execute(
+                    """
+                    INSERT INTO recovery_events (
+                        recovery_event_id, owner_id, trigger_source, inspected_count,
+                        restored_success_count, pending_reconciliation_count, uncertain_count,
+                        summary, created_at
+                    ) VALUES (?, ?, ?, 0, 0, 0, 0, 'Inspecting incomplete transactions...', ?)
+                    """,
+                    (recovery_event_id, self.settings.owner_id, trigger_source, now),
+                )
+
+                for tx in incomplete:
+                    tx_id = str(tx["tx_id"])
+                    prev_status = str(tx["status"])
+                    eval_obj = json.loads(tx["evaluated_json"] or "{}")
+                    flagged_uncertain = bool(eval_obj.get("uncertain_ledger")) or tx["ledger_check_status"] == "UNCERTAIN"
+
+                    ldg_by_tx = conn.execute(
+                        "SELECT * FROM ledger_entries WHERE tx_id = ?", (tx_id,)
+                    ).fetchone()
+                    ldg_by_quote = (
+                        conn.execute(
+                            "SELECT * FROM ledger_entries WHERE quote_id = ?", (tx["quote_id"],)
+                        ).fetchone()
+                        if tx["quote_id"]
+                        else None
+                    )
+
+                    log_id = f"rlog_{random_id_hex()[:12]}"
+
+                    if ldg_by_tx is not None and not flagged_uncertain:
+                        # CASE A: Debit ALREADY CONFIRMED for this exact tx_id -> restore SUCCESS, NO duplicate debit!
+                        restored += 1
+                        ledger_status = "DEBIT_CONFIRMED"
+                        recovered_status = "SUCCESS_RESTORED"
+                        ledger_ref = str(ldg_by_tx["ledger_ref"])
+                        amt = int(ldg_by_tx["amount_paise"])
+                        reason_text = (
+                            f"System restart detected. Ledger debit {ledger_ref} confirmed for {format_inr_paise(amt)}. "
+                            "Restored as SUCCESS without debiting again."
+                        )
+                        conn.execute(
+                            """
+                            UPDATE transactions
+                            SET status = 'PAID',
+                                reason_code = 'APPROVED',
+                                explanation = ?,
+                                debited_paise = ?,
+                                balance_before_paise = ?,
+                                balance_after_paise = ?,
+                                ledger_ref = ?,
+                                ledger_check_status = 'DEBIT_CONFIRMED',
+                                recovery_status = 'SUCCESS_RESTORED',
+                                recovered_at = ?,
+                                decided_at = COALESCE(decided_at, ?)
+                            WHERE tx_id = ?
+                            """,
+                            (
+                                f"PAYGUARD RECOVERY MODE: {reason_text}",
+                                amt,
+                                int(ldg_by_tx["balance_before_paise"]),
+                                int(ldg_by_tx["balance_after_paise"]),
+                                ledger_ref,
+                                now,
+                                int(ldg_by_tx["committed_at"]),
+                                tx_id,
+                            ),
+                        )
+                        conn.execute(
+                            "UPDATE idempotency_keys SET status = 'COMPLETED', updated_at = ? WHERE caller_id = ? AND operation = 'submit_payment' AND idem_key = ?",
+                            (now, tx["caller_id"], tx["idempotency_key"]),
+                        )
+                        ev = self.audit.append_event_in_tx(
+                            conn,
+                            event_type="PAYMENT_RECOVERED_SUCCESS",
+                            owner_id=self.settings.owner_id,
+                            actor="recovery_engine",
+                            entity_type="transaction",
+                            entity_id=tx_id,
+                            outcome="SUCCESS_RESTORED",
+                            reason_code=ReasonCode.RECOVERY_RESTORED.value,
+                            created_at=now,
+                            details={
+                                "previous_status": prev_status,
+                                "ledger_status": ledger_status,
+                                "ledger_ref": ledger_ref,
+                                "amount_paise": amt,
+                                "duplicate_debit": False,
+                            },
+                        )
+                        if not tx["receipt_id"]:
+                            self._seal_receipt_for_tx_in_tx(conn, tx_id=tx_id, event=ev, now=now)
+                    elif flagged_uncertain or (ldg_by_quote is not None and str(ldg_by_quote["tx_id"]) != tx_id):
+                        # CASE B: Outcome is uncertain / conflicting -> NEVER auto-retry!
+                        uncertain += 1
+                        ledger_status = "UNCERTAIN"
+                        recovered_status = "UNCERTAIN_DO_NOT_RETRY"
+                        ledger_ref = str(ldg_by_quote["ledger_ref"]) if ldg_by_quote is not None else None
+                        reason_text = (
+                            "Ledger outcome is uncertain or conflicts with another transaction. "
+                            "Automatic retry disabled to prevent duplicate debits."
+                        )
+                        conn.execute(
+                            """
+                            UPDATE transactions
+                            SET status = 'UNRESOLVED',
+                                reason_code = ?,
+                                explanation = ?,
+                                ledger_check_status = 'UNCERTAIN',
+                                recovery_status = 'UNCERTAIN_DO_NOT_RETRY',
+                                recovered_at = ?,
+                                decided_at = ?
+                            WHERE tx_id = ?
+                            """,
+                            (ReasonCode.UNRESOLVED_COMMIT.value, reason_text, now, now, tx_id),
+                        )
+                        conn.execute(
+                            "UPDATE idempotency_keys SET status = 'COMPLETED', updated_at = ? WHERE caller_id = ? AND operation = 'submit_payment' AND idem_key = ?",
+                            (now, tx["caller_id"], tx["idempotency_key"]),
+                        )
+                        ev = self.audit.append_event_in_tx(
+                            conn,
+                            event_type="PAYMENT_RECOVERY_UNCERTAIN",
+                            owner_id=self.settings.owner_id,
+                            actor="recovery_engine",
+                            entity_type="transaction",
+                            entity_id=tx_id,
+                            outcome="UNCERTAIN_DO_NOT_RETRY",
+                            reason_code=ReasonCode.UNRESOLVED_COMMIT.value,
+                            created_at=now,
+                            details={"previous_status": prev_status, "ledger_status": ledger_status, "auto_retry": False},
+                        )
+                    else:
+                        # CASE C: No ledger debit occurred -> mark safe reconciliation (do NOT auto-debit!)
+                        pending_rec += 1
+                        ledger_status = "NO_DEBIT"
+                        recovered_status = "PENDING_RECONCILIATION"
+                        ledger_ref = None
+                        reason_text = (
+                            "No debit found in simulated bank ledger after interruption. "
+                            "Marked for safe reconciliation; no automatic retry performed."
+                        )
+                        conn.execute(
+                            """
+                            UPDATE transactions
+                            SET status = 'PENDING_RECONCILIATION',
+                                reason_code = ?,
+                                explanation = ?,
+                                debited_paise = 0,
+                                ledger_check_status = 'NO_DEBIT',
+                                recovery_status = 'PENDING_RECONCILIATION',
+                                recovered_at = ?,
+                                decided_at = ?
+                            WHERE tx_id = ?
+                            """,
+                            (ReasonCode.PENDING_RECONCILIATION.value, reason_text, now, now, tx_id),
+                        )
+                        conn.execute(
+                            "UPDATE idempotency_keys SET status = 'COMPLETED', updated_at = ? WHERE caller_id = ? AND operation = 'submit_payment' AND idem_key = ?",
+                            (now, tx["caller_id"], tx["idempotency_key"]),
+                        )
+                        ev = self.audit.append_event_in_tx(
+                            conn,
+                            event_type="PAYMENT_RECOVERY_NO_DEBIT",
+                            owner_id=self.settings.owner_id,
+                            actor="recovery_engine",
+                            entity_type="transaction",
+                            entity_id=tx_id,
+                            outcome="PENDING_RECONCILIATION",
+                            reason_code=ReasonCode.PENDING_RECONCILIATION.value,
+                            created_at=now,
+                            details={"previous_status": prev_status, "ledger_status": ledger_status, "auto_retry": False},
+                        )
+
+                    conn.execute(
+                        """
+                        INSERT INTO recovery_audit_logs (
+                            log_id, recovery_event_id, tx_id, owner_id, amount_paise,
+                            seller_id, previous_status, ledger_status, recovered_status,
+                            ledger_ref, recovery_reason, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            log_id,
+                            recovery_event_id,
+                            tx_id,
+                            self.settings.owner_id,
+                            tx["requested_amount_paise"],
+                            tx["requested_seller_id"],
+                            prev_status,
+                            ledger_status,
+                            recovered_status,
+                            ledger_ref,
+                            reason_text,
+                            now,
+                        ),
+                    )
+                    ev_list.append(ev)
+                    logs_created.append(
+                        {
+                            "log_id": log_id,
+                            "recovery_event_id": recovery_event_id,
+                            "tx_id": tx_id,
+                            "amount_paise": int(tx["requested_amount_paise"] or 0),
+                            "seller_id": tx["requested_seller_id"],
+                            "previous_status": prev_status,
+                            "ledger_status": ledger_status,
+                            "recovered_status": recovered_status,
+                            "ledger_ref": ledger_ref,
+                            "recovery_reason": reason_text,
+                            "created_at": now,
+                        }
+                    )
+
+                summary = (
+                    f"Inspected {len(incomplete)} incomplete transaction(s): "
+                    f"{restored} restored as SUCCESS, {pending_rec} pending reconciliation, {uncertain} uncertain."
+                    if incomplete
+                    else "Recovery check completed: no incomplete transactions found."
+                )
+                conn.execute(
+                    """
+                    UPDATE recovery_events
+                    SET inspected_count = ?, restored_success_count = ?,
+                        pending_reconciliation_count = ?, uncertain_count = ?, summary = ?
+                    WHERE recovery_event_id = ?
+                    """,
+                    (len(incomplete), restored, pending_rec, uncertain, summary, recovery_event_id),
+                )
+        finally:
+            conn.close()
+
+        if incomplete:
+            self._set_oled_override(
+                "RECOVERY_DONE",
+                "RECOVERY COMPLETED",
+                "No duplicate debit.",
+                ttl_seconds=90,
+            )
+        for ev in ev_list:
+            self._broadcast_event(ev)
+
+        return {
+            "recovery_event_id": recovery_event_id,
+            "trigger_source": trigger_source,
+            "inspected_count": len(incomplete),
+            "restored_success_count": restored,
+            "pending_reconciliation_count": pending_rec,
+            "uncertain_count": uncertain,
+            "logs": logs_created,
+            "summary": summary,
+        }
+
+    def resolve_pending_reconciliation(self, tx_id: str, *, note: str = "Owner acknowledged and closed without retrying.") -> dict[str, Any]:
+        """Safely close a PENDING_RECONCILIATION or UNRESOLVED transaction WITHOUT debiting or retrying."""
+        now = self.clock.now_ts()
+        conn = self.open_conn()
+        try:
+            with immediate_tx(conn):
+                tx = conn.execute(
+                    "SELECT * FROM transactions WHERE tx_id = ? AND owner_id = ?",
+                    (tx_id, self.settings.owner_id),
+                ).fetchone()
+                if tx is None:
+                    raise ServiceError(ReasonCode.NOT_FOUND, "Transaction not found.", 404)
+                if tx["status"] not in ("PENDING_RECONCILIATION", "UNRESOLVED"):
+                    raise ServiceError(ReasonCode.INVALID_INPUT, f"Transaction is in status {tx['status']}, not awaiting reconciliation.", 409)
+                conn.execute(
+                    """
+                    UPDATE transactions
+                    SET status = 'CANCELLED', reason_code = 'CANCELLED', explanation = ?, decided_at = ?
+                    WHERE tx_id = ?
+                    """,
+                    (note, now, tx_id),
+                )
+                ev = self.audit.append_event_in_tx(
+                    conn,
+                    event_type="RECONCILIATION_CLOSED",
+                    owner_id=self.settings.owner_id,
+                    actor=self.settings.owner_id,
+                    entity_type="transaction",
+                    entity_id=tx_id,
+                    outcome="CANCELLED",
+                    reason_code=ReasonCode.CANCELLED.value,
+                    created_at=now,
+                    details={"previous_status": tx["status"], "note": note, "debited_paise": 0},
+                )
+                if not tx["receipt_id"]:
+                    self._seal_receipt_for_tx_in_tx(conn, tx_id=tx_id, event=ev, now=now)
+            self._broadcast_event(ev)
+            return self.get_transaction(tx_id)
+        finally:
+            conn.close()
+
+    def get_recovery_status(self) -> dict[str, Any]:
+        conn = self.open_conn()
+        try:
+            events = conn.execute(
+                "SELECT * FROM recovery_events WHERE owner_id = ? ORDER BY created_at DESC LIMIT 20",
+                (self.settings.owner_id,),
+            ).fetchall()
+            logs = conn.execute(
+                "SELECT * FROM recovery_audit_logs WHERE owner_id = ? ORDER BY created_at DESC LIMIT 50",
+                (self.settings.owner_id,),
+            ).fetchall()
+            incomplete = conn.execute(
+                """
+                SELECT tx_id, requested_amount_paise, requested_seller_id, status, ledger_check_status,
+                       recovery_status, recovered_at, issued_at, explanation
+                FROM transactions
+                WHERE owner_id = ? AND status IN ('PROCESSING', 'REQUESTED', 'PENDING_RECONCILIATION', 'UNRESOLVED')
+                ORDER BY issued_at DESC LIMIT 30
+                """,
+                (self.settings.owner_id,),
+            ).fetchall()
+            return {
+                "server_time": self.clock.now_ts(),
+                "incomplete_count": len(incomplete),
+                "incomplete_transactions": [dict(r) for r in incomplete],
+                "events": [dict(e) for e in events],
+                "audit_logs": [dict(l) for l in logs],
+                "latest_log": dict(logs[0]) if logs else None,
+            }
+        finally:
+            conn.close()
+
+    def oled_display_state(self) -> dict[str, Any] | None:
+        """Return highest-priority OLED status message for 128x64 ESP32 displays."""
+        now = self.clock.now_ts()
+        with self._oled_lock:
+            ov = dict(self._oled_status_override) if self._oled_status_override else None
+        if ov and now < int(ov["until_ts"]):
+            if ov["mode"] in ("RECOVERY_CHECKING", "RECOVERY_DONE", "BLOCKED_EXPIRED"):
+                return {"mode": ov["mode"], "line1": ov["line1"], "line2": ov["line2"]}
+
+        # Check active cooling period (higher priority than time lock)
+        coolings = self.list_cooling_periods()
+        active_cool = next((c for c in coolings if c["status"] == "ACTIVE" and c["remaining_seconds"] > 0), None)
+        if active_cool is not None:
+            rem = int(active_cool["remaining_seconds"])
+            return {
+                "mode": "COOLING",
+                "line1": "COOLING PERIOD ACTIVE",
+                "line2": f"Remaining: {rem // 60:02d}:{rem % 60:02d}",
+                "remaining_seconds": rem,
+            }
+
+        # Check active 5-minute time lock permission
+        perms = self.list_permissions()
+        active_perm = next((p for p in perms if p["status"] == "ACTIVE" and p["remaining_seconds"] > 0), None)
+        if active_perm is not None:
+            rem = int(active_perm["remaining_seconds"])
+            return {
+                "mode": "TIME_LOCK",
+                "line1": "TIME LOCK ACTIVE",
+                "line2": f"Remaining: {rem // 60:02d}:{rem % 60:02d}",
+                "remaining_seconds": rem,
+            }
+
+        return None

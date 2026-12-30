@@ -29,13 +29,23 @@ bool DisplayDriver::check_i2c_alive() {
 
 void DisplayDriver::render_lines(const char* l0, const char* l1, const char* l2, const char* l3) {
   if (!alive_) return;
+  auto pick_font = [&](const char* s) {
+    if (s && strlen(s) > 20) {
+      u8g2_.setFont(u8g2_font_5x8_tf);
+    } else {
+      u8g2_.setFont(u8g2_font_6x12_tf);
+    }
+  };
   u8g2_.clearBuffer();
-  u8g2_.setFont(u8g2_font_6x12_tf);
-  u8g2_.drawStr(2, 12, l0 ? l0 : "");
+  pick_font(l0);
+  u8g2_.drawStr(1, 12, l0 ? l0 : "");
   u8g2_.drawHLine(0, 15, 128);
-  u8g2_.drawStr(2, 30, l1 ? l1 : "");
-  u8g2_.drawStr(2, 45, l2 ? l2 : "");
-  u8g2_.drawStr(2, 60, l3 ? l3 : "");
+  pick_font(l1);
+  u8g2_.drawStr(1, 30, l1 ? l1 : "");
+  pick_font(l2);
+  u8g2_.drawStr(1, 45, l2 ? l2 : "");
+  pick_font(l3);
+  u8g2_.drawStr(1, 60, l3 ? l3 : "");
   u8g2_.sendBuffer();
 }
 

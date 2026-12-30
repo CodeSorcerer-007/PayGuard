@@ -284,6 +284,22 @@ static void handle_frame(const char* line) {
     }
     if (!g_stopped && !g_has_pending) g_state = DeviceState::READY;
 #endif
+  } else if (strncmp(line, "PG2 STATUS ", 11) == 0) {
+#if defined(PG_ROLE_TERMINAL)
+    // Non-authorising idle status display (Time Lock / Cooling / Recovery / Permission Expired).
+    if (!g_stopped && !g_has_pending && !g_has_recovery && g_display_alive) {
+      char mode[24] = {0}, l1[28] = {0}, l2[28] = {0};
+      extract_kv(line, "mode", mode, sizeof(mode));
+      extract_kv(line, "l1", l1, sizeof(l1));
+      extract_kv(line, "l2", l2, sizeof(l2));
+      for (size_t i = 0; l1[i]; ++i) if (l1[i] == '_') l1[i] = ' ';
+      for (size_t i = 0; l2[i]; ++i) if (l2[i] == '_') l2[i] = ' ';
+      const char* l3 = (strcmp(mode, "COOLING") == 0 || strcmp(mode, "BLOCKED_EXPIRED") == 0)
+                           ? "Payment blocked"
+                           : "Pi clock authority";
+      g_display.render_lines(l1[0] ? l1 : mode, l2, l3, "BTN3=STOP BTN4=ID");
+    }
+#endif
   } else if (strncmp(line, "PG2 STOP ", 9) == 0) {
     char ev_id[36] = {0}, gen_s[16] = {0};
     extract_kv(line, "event_id", ev_id, sizeof(ev_id));

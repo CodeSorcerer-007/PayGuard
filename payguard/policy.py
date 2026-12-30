@@ -99,6 +99,89 @@ class PolicyDecision:
     trace: list[dict[str, Any]] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class RiskRulesConfig:
+    enabled: bool = True
+    cooling_duration_seconds: int = 900
+    high_amount_threshold_paise: int = 120_000
+    trigger_on_new_seller: bool = False
+    trigger_on_daily_ratio_pct: int = 0
+    high_risk_sellers: tuple[str, ...] = ()
+    high_risk_purposes: tuple[str, ...] = ()
+    trigger_on_untrusted_note: bool = False
+
+
+@dataclass(frozen=True)
+class RiskAssessment:
+    high_risk: bool
+    risk_score: int
+    triggered_rules: tuple[str, ...]
+    reason: str
+
+
+def evaluate_risk_rules(
+    *,
+    rules: RiskRulesConfig,
+    quote: QuoteRecord,
+    owner_state: OwnerPolicyState,
+    seller_prior_paid_count: int = 0,
+    untrusted_excerpt: str | None = None,
+) -> RiskAssessment:
+    """Deterministically evaluate configurable security rules for the 15-minute cooling period."""
+    if not rules.enabled:
+        return RiskAssessment(high_risk=False, risk_score=0, triggered_rules=(), reason="Risk cooling rules disabled.")
+
+    triggered: list[str] = []
+    reasons: list[str] = []
+    score = 0
+
+    if quote.total_paise >= rules.high_amount_threshold_paise:
+        triggered.append("high_amount")
+        reasons.append(
+            f"Amount {format_inr_paise(quote.total_paise)} meets/exceeds high-risk threshold {format_inr_paise(rules.high_amount_threshold_paise)}"
+        )
+        score += 55
+
+    if rules.trigger_on_new_seller and seller_prior_paid_count == 0:
+        triggered.append("new_seller")
+        reasons.append(f"First-time payment to seller {quote.seller_id} (no prior settled debits)")
+        score += 30
+
+    if rules.trigger_on_daily_ratio_pct > 0 and owner_state.daily_limit_paise > 0:
+        projected_pct = int(((owner_state.spent_today_ist_paise + quote.total_paise) * 100) // owner_state.daily_limit_paise)
+        if projected_pct >= rules.trigger_on_daily_ratio_pct:
+            triggered.append("daily_limit_ratio")
+            reasons.append(
+                f"Projected daily spend reaches {projected_pct}% of daily limit (rule >= {rules.trigger_on_daily_ratio_pct}%)"
+            )
+            score += 25
+
+    if quote.seller_id in rules.high_risk_sellers:
+        triggered.append("high_risk_seller")
+        reasons.append(f"Seller {quote.seller_id} is flagged in high-risk sellers list")
+        score += 45
+
+    if quote.product_type.upper() in {p.upper() for p in rules.high_risk_purposes}:
+        triggered.append("high_risk_purpose")
+        reasons.append(f"Purchase category {quote.product_type} requires cooling period review")
+        score += 35
+
+    if rules.trigger_on_untrusted_note and bool((untrusted_excerpt or "").strip()):
+        triggered.append("untrusted_seller_note")
+        reasons.append("Offer contains untrusted/hidden seller note text")
+        score += 40
+
+    if not triggered:
+        return RiskAssessment(high_risk=False, risk_score=0, triggered_rules=(), reason="Standard risk profile.")
+
+    return RiskAssessment(
+        high_risk=True,
+        risk_score=min(100, score),
+        triggered_rules=tuple(triggered),
+        reason="; ".join(reasons) + ".",
+    )
+
+
 def evaluate_payment(
     *,
     now_ts: int,
@@ -293,10 +376,11 @@ def evaluate_payment(
         add("permission_status", False, "ACTIVE", "REVOKED", ReasonCode.REVOKED)
         return deny(ReasonCode.REVOKED, "status")
 
-    perm_not_expired = now_ts < payload.expires_at and permission.status != "EXPIRED"
-    add("permission_expiry", perm_not_expired, f"<{payload.expires_at}", now_ts, ReasonCode.EXPIRED)
+    effective_expiry = min(payload.expires_at, permission.expires_at)
+    perm_not_expired = now_ts < effective_expiry and permission.status != "EXPIRED"
+    add("permission_expiry", perm_not_expired, f"<{effective_expiry}", now_ts, ReasonCode.EXPIRED)
     if not perm_not_expired:
-        return deny(ReasonCode.EXPIRED, "expires_at")
+        return deny(ReasonCode.EXPIRED, "expires_at", "PAYMENT BLOCKED: Permission expired (strict 5-minute time lock elapsed). Create a new signed permission.")
 
     remaining_uses = payload.uses - permission.used_count
     uses_ok = permission.status != "EXHAUSTED" and remaining_uses > 0

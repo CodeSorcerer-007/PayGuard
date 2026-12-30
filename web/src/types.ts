@@ -81,6 +81,10 @@ export interface Permission {
   policy_version: number
   status: 'ACTIVE' | 'EXHAUSTED' | 'EXPIRED' | 'REVOKED'
   issued_at: number
+  signed_at?: number | null
+  time_lock_seconds?: number
+  remaining_seconds?: number
+  expired_at?: number | null
   expires_at: number
   revoked_at: number | null
   revoke_reason: string | null
@@ -105,7 +109,18 @@ export interface TransactionRecord {
   quote_id: string | null
   mode: 'LIMIT' | 'EXACT'
   agent_mode: string
-  status: 'REQUESTED' | 'AWAITING_APPROVAL' | 'PAID' | 'BLOCKED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED' | 'UNRESOLVED'
+  status:
+    | 'REQUESTED'
+    | 'AWAITING_APPROVAL'
+    | 'PROCESSING'
+    | 'COOLING'
+    | 'PENDING_RECONCILIATION'
+    | 'PAID'
+    | 'BLOCKED'
+    | 'REJECTED'
+    | 'EXPIRED'
+    | 'CANCELLED'
+    | 'UNRESOLVED'
   reason_code: string
   explanation: string
   first_mismatch_field: string | null
@@ -124,6 +139,14 @@ export interface TransactionRecord {
   event_seq: number | null
   issued_at: number
   decided_at: number | null
+  processing_started_at?: number | null
+  ledger_check_status?: 'DEBIT_CONFIRMED' | 'NO_DEBIT' | 'UNCERTAIN' | null
+  recovery_status?: 'SUCCESS_RESTORED' | 'PENDING_RECONCILIATION' | 'UNCERTAIN_DO_NOT_RETRY' | null
+  recovered_at?: number | null
+  cooling_id?: string | null
+  risk_score?: number | null
+  risk_reason?: string | null
+  cooling_period?: CoolingPeriod | null
   idempotent_replay?: boolean
 }
 
@@ -270,6 +293,11 @@ export interface DashboardSnapshot {
     balance_invariant_ok: boolean
     permission_sync_ok: boolean
   }
+  timelock?: TimeLockStatus
+  risk_rules?: RiskRules
+  cooling_periods?: CoolingPeriod[]
+  recovery?: RecoveryStatus
+  oled_status?: OledDisplayState | null
   merchants: Merchant[]
 }
 
@@ -349,6 +377,12 @@ export interface MonitorStatus {
     commands_deduped: number
     commands_rejected: number
   }
+  oled_mode?: string | null
+  oled_line1?: string | null
+  oled_line2?: string | null
+  timelock_remaining_s?: number
+  cooling_remaining_s?: number
+  recovery_incomplete_count?: number
   security_notice: string
 }
 
@@ -523,4 +557,110 @@ export interface CapIncreaseChallenge {
   previous_limit_paise: number
   proposed_cap_paise: number
   inclusive_limit: boolean
+}
+
+export interface OledDisplayState {
+  mode: 'TIME_LOCK' | 'COOLING' | 'RECOVERY_CHECKING' | 'RECOVERY_DONE' | 'BLOCKED_EXPIRED' | string
+  line1: string
+  line2: string
+  remaining_seconds?: number
+}
+
+export interface TimeLockStatus {
+  server_time: number
+  strict_max_seconds: number
+  active_count: number
+  primary_active: Permission | null
+  active_permissions: Permission[]
+  recent_expired: Permission[]
+  ai_can_modify_timer: boolean
+}
+
+export interface RiskRules {
+  enabled: boolean
+  cooling_duration_seconds: number
+  high_amount_threshold_paise: number
+  trigger_on_new_seller: boolean
+  trigger_on_daily_ratio_pct: number
+  high_risk_sellers: string[]
+  high_risk_purposes: string[]
+  trigger_on_untrusted_note: boolean
+  updated_at: number
+}
+
+export interface CoolingPeriod {
+  cooling_id: string
+  tx_id: string
+  agent_id: string
+  permission_id: string | null
+  permission_status: string | null
+  permission_expires_at: number | null
+  permission_expired: boolean
+  quote_id: string
+  seller_id: string
+  amount_paise: number
+  mode: 'LIMIT' | 'EXACT'
+  reason_code: string
+  risk_reason: string
+  risk_score: number
+  triggered_rules: string[]
+  status: 'ACTIVE' | 'COMPLETED' | 'CANCELLED' | 'CONSUMED' | 'BLOCKED_EXPIRED'
+  duration_seconds: number
+  started_at: number
+  ends_at: number
+  remaining_seconds: number
+  completed_at: number | null
+  cancelled_at: number | null
+  cancel_reason: string | null
+  approved_at: number | null
+  approved_permission_id: string | null
+  requires_new_permission: boolean
+}
+
+export interface RecoveryEvent {
+  recovery_event_id: string
+  owner_id: string
+  trigger_source: 'STARTUP' | 'MANUAL' | 'SIMULATED_RESTART'
+  inspected_count: number
+  restored_success_count: number
+  pending_reconciliation_count: number
+  uncertain_count: number
+  summary: string
+  created_at: number
+}
+
+export interface RecoveryAuditLog {
+  log_id: string
+  recovery_event_id: string
+  tx_id: string
+  owner_id: string
+  amount_paise: number | null
+  seller_id: string | null
+  previous_status: string
+  ledger_status: 'DEBIT_CONFIRMED' | 'NO_DEBIT' | 'UNCERTAIN'
+  recovered_status: string
+  ledger_ref: string | null
+  recovery_reason: string
+  created_at: number
+}
+
+export interface IncompleteTx {
+  tx_id: string
+  requested_amount_paise: number | null
+  requested_seller_id: string | null
+  status: string
+  ledger_check_status: string | null
+  recovery_status: string | null
+  recovered_at: number | null
+  issued_at: number
+  explanation: string
+}
+
+export interface RecoveryStatus {
+  server_time: number
+  incomplete_count: number
+  incomplete_transactions: IncompleteTx[]
+  events: RecoveryEvent[]
+  audit_logs: RecoveryAuditLog[]
+  latest_log: RecoveryAuditLog | null
 }

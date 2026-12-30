@@ -671,13 +671,20 @@ class DisplayDriver {
 
   void render_lines(const char* l0, const char* l1, const char* l2, const char* l3) {
     if (!alive_) return;
+    auto pick_font = [&](const char* s) {
+      if (s && strlen(s) > 20) u8g2_.setFont(u8g2_font_5x8_tf);
+      else u8g2_.setFont(u8g2_font_6x12_tf);
+    };
     u8g2_.clearBuffer();
-    u8g2_.setFont(u8g2_font_6x12_tf);
-    u8g2_.drawStr(2, 12, l0 ? l0 : "");
+    pick_font(l0);
+    u8g2_.drawStr(1, 12, l0 ? l0 : "");
     u8g2_.drawHLine(0, 15, 128);
-    u8g2_.drawStr(2, 30, l1 ? l1 : "");
-    u8g2_.drawStr(2, 45, l2 ? l2 : "");
-    u8g2_.drawStr(2, 60, l3 ? l3 : "");
+    pick_font(l1);
+    u8g2_.drawStr(1, 30, l1 ? l1 : "");
+    pick_font(l2);
+    u8g2_.drawStr(1, 45, l2 ? l2 : "");
+    pick_font(l3);
+    u8g2_.drawStr(1, 60, l3 ? l3 : "");
     u8g2_.sendBuffer();
   }
 
@@ -960,6 +967,21 @@ static void handle_frame(const char* line) {
     snprintf(l0, sizeof(l0), "RESULT: %s", outcome);
     if (g_display_alive) g_display.render_lines(l0, amt, reason, tx_id);
     if (!g_stopped && !g_has_pending) g_state = DeviceState::READY;
+#endif
+  } else if (strncmp(line, "PG2 STATUS ", 11) == 0) {
+#if PG_MODE_DIAGNOSTICS == 0
+    if (!g_stopped && !g_has_pending && !g_has_recovery && g_display_alive) {
+      char mode[24] = {0}, l1[28] = {0}, l2[28] = {0};
+      extract_kv(line, "mode", mode, sizeof(mode));
+      extract_kv(line, "l1", l1, sizeof(l1));
+      extract_kv(line, "l2", l2, sizeof(l2));
+      for (size_t i = 0; l1[i]; ++i) if (l1[i] == '_') l1[i] = ' ';
+      for (size_t i = 0; l2[i]; ++i) if (l2[i] == '_') l2[i] = ' ';
+      const char* l3 = (strcmp(mode, "COOLING") == 0 || strcmp(mode, "BLOCKED_EXPIRED") == 0)
+                           ? "Payment blocked"
+                           : "Pi clock authority";
+      g_display.render_lines(l1[0] ? l1 : mode, l2, l3, "BTN3=STOP BTN4=ID");
+    }
 #endif
   } else if (strncmp(line, "PG2 STOP ", 9) == 0) {
     char ev_id[36] = {0}, gen_s[16] = {0};

@@ -92,8 +92,49 @@ class PermissionCreateRequest(BaseModel):
     amount_inr: str | None = Field(default=None, max_length=32)
     inclusive_limit: bool = False
     uses: int = Field(default=1, ge=1, le=20)
-    ttl_seconds: int = Field(default=300, ge=30, le=3600)
+    ttl_seconds: int = Field(default=300, ge=30, le=300)
     review_seconds: int = Field(default=60, ge=15, le=300)
+
+
+class RiskRulesUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool | None = None
+    cooling_duration_seconds: int | None = Field(default=None, ge=60, le=86400)
+    high_amount_threshold_paise: int | None = Field(default=None, ge=1)
+    trigger_on_new_seller: bool | None = None
+    trigger_on_daily_ratio_pct: int | None = Field(default=None, ge=0, le=100)
+    high_risk_sellers: list[str] | None = None
+    high_risk_purposes: list[str] | None = None
+    trigger_on_untrusted_note: bool | None = None
+
+
+class CoolingApproveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    permission_id: str | None = Field(default=None, max_length=64)
+
+
+class CoolingCancelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(default="Owner cancelled payment during cooling period.", max_length=200)
+
+
+class SimulateHighRiskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount_paise: int = Field(default=150000, ge=100, le=200000)
+    seller_id: str = Field(default="redbus_demo", max_length=64)
+
+
+class SimulateCrashRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stage: Literal["before_debit", "after_debit", "uncertain"] = "after_debit"
+    amount_paise: int = Field(default=45000, ge=100, le=79999)
+    auto_recover: bool = False
+    custom_tx_id: str | None = Field(default=None, max_length=48)
+
+
+class ResolveReconciliationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: str = Field(default="Owner acknowledged and closed without retrying.", max_length=200)
 
 
 class TicketSearchRequest(BaseModel):
@@ -304,6 +345,7 @@ def create_app(
             await asyncio.sleep(0.5)
             try:
                 svc.transport.tick()
+                svc.sweep_timers()
             except Exception:
                 pass
 
@@ -490,6 +532,11 @@ def create_app(
             "last_event_seq": events[-1]["seq"] if events else 0,
             "scenarios": SCENARIO_CATALOG,
             "invariant": svc.balance_invariant(),
+            "timelock": svc.get_timelock_status(),
+            "risk_rules": svc.get_risk_rules(),
+            "cooling_periods": svc.list_cooling_periods(),
+            "recovery": svc.get_recovery_status(),
+            "oled_status": svc.oled_display_state(),
             "merchants": [
                 {
                     "seller_id": m.seller_id,
@@ -1156,6 +1203,201 @@ def create_app(
     def get_security_lab_report(p: Principal = Depends(current_principal)) -> dict[str, Any]:
         require_roles(p, "owner", "viewer")
         return build_security_report(svc, monitor_ctrl)
+
+    # --- Digital Payment Time Lock (5 min), Cooling Period (15 min), and Payment Recovery Mode ---
+
+    @app.get("/api/timelock/status")
+    def get_timelock_status(p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner", "viewer")
+        return svc.get_timelock_status()
+
+    @app.get("/api/risk-rules")
+    def get_risk_rules_endpoint(p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner", "viewer")
+        return svc.get_risk_rules()
+
+    @app.patch("/api/risk-rules")
+    def patch_risk_rules_endpoint(body: RiskRulesUpdateRequest, p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner")
+        return svc.update_risk_rules(
+            enabled=body.enabled,
+            cooling_duration_seconds=body.cooling_duration_seconds,
+            high_amount_threshold_paise=body.high_amount_threshold_paise,
+            trigger_on_new_seller=body.trigger_on_new_seller,
+            trigger_on_daily_ratio_pct=body.trigger_on_daily_ratio_pct,
+            high_risk_sellers=body.high_risk_sellers,
+            high_risk_purposes=body.high_risk_purposes,
+            trigger_on_untrusted_note=body.trigger_on_untrusted_note,
+        )
+
+    @app.get("/api/cooling")
+    def list_cooling_endpoint(p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner", "viewer")
+        return {
+            "server_time": svc.clock.now_ts(),
+            "cooling_periods": svc.list_cooling_periods(),
+            "risk_rules": svc.get_risk_rules(),
+        }
+
+    @app.get("/api/cooling/{cooling_id}")
+    def get_cooling_endpoint(cooling_id: str, p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner", "viewer")
+        return svc.get_cooling_period(cooling_id)
+
+    @app.post("/api/cooling/{cooling_id}/cancel")
+    def cancel_cooling_endpoint(
+        cooling_id: str,
+        body: CoolingCancelRequest | None = None,
+        p: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_roles(p, "owner")
+        reason = body.reason if body else "Owner cancelled payment during cooling period."
+        return svc.cancel_cooling_period(cooling_id, reason=reason)
+
+    @app.post("/api/cooling/{cooling_id}/approve")
+    def approve_cooling_endpoint(
+        cooling_id: str,
+        body: CoolingApproveRequest | None = None,
+        p: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_roles(p, "owner")
+        perm_id = body.permission_id if body else None
+        return svc.approve_cooling_period(cooling_id, permission_id=perm_id)
+
+    @app.post("/api/cooling/simulate-high-risk")
+    def simulate_high_risk_cooling(
+        body: SimulateHighRiskRequest | None = None,
+        p: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        """Demo helper creating a genuine Key-signed high-risk transaction to activate 15-min cooling."""
+        require_roles(p, "owner")
+        if not (cfg.demo_mode and isinstance(svc.transport, SimulatorSignerTransport)):
+            raise HTTPException(
+                status_code=403,
+                detail="High-risk demo trigger is only available in simulator demo mode.",
+            )
+        amt = body.amount_paise if body else 150000
+        seller = body.seller_id if body else "redbus_demo"
+        pol = svc.get_policy()
+        if pol["stopped"]:
+            raise ServiceError(ReasonCode.STOPPED, "Emergency Stop is active. Resume first.", 409)
+        if amt > int(pol["max_tx_paise"]):
+            svc.update_policy(max_tx_paise=amt)
+        if amt > int(pol["daily_limit_paise"]):
+            raise ServiceError(ReasonCode.DAILY_LIMIT_EXCEEDED, "Demo amount exceeds daily limit.", 400)
+        chl = svc.create_limit_challenge(
+            seller_id=seller,
+            amount_paise=amt,
+            inclusive_limit=True,
+            uses=1,
+            ttl_seconds=300,
+        )
+        svc.transport.sim_press_details()
+        svc.transport.sim_press_details()
+        ok, detail = svc.transport.sim_press_approve(require_all_pages=True)
+        if not ok:
+            raise ServiceError(ReasonCode.BAD_SIGNATURE, f"Could not sign demo permission: {detail}", 409)
+        perm = next(pm for pm in svc.list_permissions() if pm["challenge_id"] == chl["challenge_id"])
+        q = svc.merchants.issue_quote(
+            clock=svc.clock,
+            seller_id=seller,
+            base_fare_paise=amt,
+            title=f"High-Risk Express Booking (₹{amt // 100})",
+            scenario_tag="high_risk_cooling_demo",
+            ttl_seconds=3600,
+        )
+        tx = svc.submit_payment(
+            caller_id=cfg.agent_id,
+            idempotency_key=f"cool-demo-{random_id_hex()[:10]}",
+            client_request_id=f"cool-req-{random_id_hex()[:10]}",
+            quote_id=q.quote_id,
+            mode="LIMIT",
+            permission_id=perm["permission_id"],
+            agent_mode="SCRIPTED",
+        )
+        return {"permission": perm, "quote_id": q.quote_id, "transaction": tx}
+
+    @app.get("/api/recovery/status")
+    def get_recovery_status_endpoint(p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner", "viewer")
+        return svc.get_recovery_status()
+
+    @app.post("/api/recovery/run")
+    def run_recovery_endpoint(p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner")
+        return svc.recover_incomplete_transactions(trigger_source="MANUAL")
+
+    @app.post("/api/recovery/{tx_id}/resolve")
+    def resolve_reconciliation_endpoint(
+        tx_id: str,
+        body: ResolveReconciliationRequest | None = None,
+        p: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        require_roles(p, "owner")
+        note = body.note if body else "Owner acknowledged and closed without retrying."
+        return svc.resolve_pending_reconciliation(tx_id, note=note)
+
+    @app.post("/api/recovery/simulate-crash")
+    def simulate_crash_endpoint(
+        body: SimulateCrashRequest,
+        p: Principal = Depends(current_principal),
+    ) -> dict[str, Any]:
+        """Demo helper simulating an interrupted payment crash (before_debit | after_debit | uncertain)."""
+        require_roles(p, "owner")
+        if not (cfg.demo_mode and isinstance(svc.transport, SimulatorSignerTransport)):
+            raise HTTPException(
+                status_code=403,
+                detail="Crash simulation is only available in simulator demo mode.",
+            )
+        pol = svc.get_policy()
+        if pol["stopped"]:
+            raise ServiceError(ReasonCode.STOPPED, "Emergency Stop is active. Resume first.", 409)
+        chl = svc.create_limit_challenge(
+            seller_id="redbus_demo",
+            amount_paise=max(body.amount_paise, 79999),
+            inclusive_limit=True,
+            uses=1,
+            ttl_seconds=300,
+        )
+        svc.transport.sim_press_details()
+        svc.transport.sim_press_details()
+        ok, detail = svc.transport.sim_press_approve(require_all_pages=True)
+        if not ok:
+            raise ServiceError(ReasonCode.BAD_SIGNATURE, f"Could not sign demo permission: {detail}", 409)
+        perm = next(pm for pm in svc.list_permissions() if pm["challenge_id"] == chl["challenge_id"])
+        q = svc.merchants.issue_quote(
+            clock=svc.clock,
+            seller_id="redbus_demo",
+            base_fare_paise=body.amount_paise,
+            title=f"Recovery Test Booking ({body.stage})",
+            scenario_tag=f"crash_{body.stage}",
+        )
+        tx_id = body.custom_tx_id or f"PG-{random_id_hex()[:6].upper()}"
+        crash_error = ""
+        try:
+            svc.submit_payment(
+                caller_id=cfg.agent_id,
+                idempotency_key=f"crash-{random_id_hex()[:10]}",
+                client_request_id=f"crash-req-{random_id_hex()[:10]}",
+                quote_id=q.quote_id,
+                mode="LIMIT",
+                permission_id=perm["permission_id"],
+                agent_mode="OPERATOR",
+                simulate_crash_stage=body.stage,
+                custom_tx_id=tx_id,
+            )
+        except RuntimeError as exc:
+            crash_error = str(exc)
+        recovery_res = svc.recover_incomplete_transactions(trigger_source="SIMULATED_RESTART") if body.auto_recover else None
+        return {
+            "simulated_stage": body.stage,
+            "tx_id": tx_id,
+            "crash_error": crash_error,
+            "auto_recovered": body.auto_recover,
+            "recovery": recovery_res,
+            "status": svc.get_recovery_status(),
+            "invariant": svc.balance_invariant(),
+        }
 
     # --- Authenticated WebSocket ---
 

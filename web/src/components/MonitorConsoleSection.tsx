@@ -236,7 +236,19 @@ export function MonitorConsoleSection({
           </div>
 
           <AnimatePresence mode="wait">
-            {sel ? (
+            {monitor.oled_mode && !monitor.stopped ? (
+              <motion.div
+                key={`oled-sec-${monitor.oled_mode}-${monitor.oled_line2}`}
+                className="monitor-alert-body"
+                initial={reduce ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.16, ease: SWISS_EASE }}
+              >
+                <span className="mono monitor-alert-main">{monitor.oled_line1 || monitor.oled_mode}</span>
+                <span className="monitor-alert-meta mono">{monitor.oled_line2 || ''}</span>
+              </motion.div>
+            ) : sel ? (
               <motion.div
                 key={`${sel.tx_id}-${monitor.alert_index}`}
                 className="monitor-alert-body"
