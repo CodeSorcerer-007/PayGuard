@@ -87,6 +87,9 @@ export function App() {
   const wsRef = useRef<WebSocket | null>(null)
   const waitingChallengeRef = useRef<{ challengeId: string; mode: 'LIMIT' | 'EXACT'; txId?: string } | null>(null)
   const stampTimerRef = useRef<number | null>(null)
+  const refreshTimerRef = useRef<number | null>(null)
+  const refreshInFlightRef = useRef(false)
+  const refreshQueuedRef = useRef(false)
 
   const setNav = useCallback((next: NavTab) => {
     setNavState(next)
@@ -118,6 +121,11 @@ export function App() {
   }, [])
 
   const loadSnapshot = useCallback(async () => {
+    if (refreshInFlightRef.current) {
+      refreshQueuedRef.current = true
+      return null
+    }
+    refreshInFlightRef.current = true
     try {
       const [snap, mon] = await Promise.all([
         api.snapshot(),
@@ -132,8 +140,27 @@ export function App() {
         setAuthNeeded(true)
       }
       return null
+    } finally {
+      refreshInFlightRef.current = false
+      if (refreshQueuedRef.current) {
+        refreshQueuedRef.current = false
+        if (!refreshTimerRef.current) {
+          refreshTimerRef.current = window.setTimeout(() => {
+            refreshTimerRef.current = null
+            void loadSnapshot()
+          }, 120)
+        }
+      }
     }
   }, [])
+
+  const scheduleSnapshotRefresh = useCallback(() => {
+    if (refreshTimerRef.current) return
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null
+      void loadSnapshot()
+    }, 120)
+  }, [loadSnapshot])
 
   useEffect(() => {
     let cancelled = false
@@ -181,7 +208,7 @@ export function App() {
         try {
           const msg = JSON.parse(ev.data)
           if (msg.type === 'security_event' || msg.type === 'oled_update' || msg.type === 'monitor_update') {
-            loadSnapshot()
+            scheduleSnapshotRefresh()
           }
         } catch {
           // ignore malformed frames
@@ -201,6 +228,10 @@ export function App() {
       stopped = true
       if (retryTimer) clearTimeout(retryTimer)
       if (pollTimer) clearInterval(pollTimer)
+      if (refreshTimerRef.current) {
+        clearTimeout(refreshTimerRef.current)
+        refreshTimerRef.current = null
+      }
       wsRef.current?.close()
     }
   }, [authNeeded, Boolean(snapshot)]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -1448,6 +1479,7 @@ export function App() {
               <motion.div key="nav-lab" className="section-stack" {...STAGE_TRANSITION}>
                 <SafetyLab
                   snapshot={snapshot}
+                  monitor={monitor}
                   isOwner={isOwner}
                   busy={busy}
                   requestedTab={labTab}
@@ -1462,6 +1494,8 @@ export function App() {
                   monitor={monitor}
                   demoMode={snapshot.demo_mode}
                   isOwner={isOwner}
+                  displayState={snapshot.device.display_state}
+                  displayVerified={snapshot.device.display_verified}
                   onRefresh={async () => {
                     await loadSnapshot()
                   }}

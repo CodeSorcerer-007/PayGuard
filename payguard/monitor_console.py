@@ -144,7 +144,9 @@ class MonitorConsoleController:
         firmware_version: str | None = None,
         boot_id: str | None = None,
     ) -> None:
+        was_connected = False
         with self._lock:
+            was_connected = self._state.connected
             changed = (
                 self._state.connected != connected
                 or self._state.last_error != error
@@ -160,6 +162,37 @@ class MonitorConsoleController:
                 self._state.boot_id = boot_id
             if connected:
                 self._state.last_seen_ts = self.svc.clock.now_ts()
+            cur_port = self._state.port or "usb"
+        if was_connected and not connected and error:
+            try:
+                self.svc.audit.append_event(
+                    event_type="HARDWARE_DISCONNECTED",
+                    owner_id=self.svc.settings.owner_id,
+                    actor="monitor_console",
+                    entity_type="monitor",
+                    entity_id=cur_port[:32],
+                    outcome="ALERT",
+                    reason_code=ReasonCode.DEVICE_OFFLINE.value,
+                    created_at=self.svc.clock.now_ts(),
+                    details={"port": cur_port, "detail": error},
+                )
+            except Exception:
+                pass
+        elif not was_connected and connected:
+            try:
+                self.svc.audit.append_event(
+                    event_type="HARDWARE_CONNECTED",
+                    owner_id=self.svc.settings.owner_id,
+                    actor="monitor_console",
+                    entity_type="monitor",
+                    entity_id=cur_port[:32],
+                    outcome="OK",
+                    reason_code=ReasonCode.OK.value,
+                    created_at=self.svc.clock.now_ts(),
+                    details={"port": cur_port, "firmware_version": firmware_version, "boot_id": boot_id},
+                )
+            except Exception:
+                pass
         if changed:
             self._publish_update()
 
@@ -184,8 +217,14 @@ class MonitorConsoleController:
             total = len(alerts)
             idx = 0 if total == 0 else (self._state.alert_index % total)
             self._state.alert_index = idx
+            oled_status = (
+                "CONNECTED"
+                if self._state.connected
+                else ("DISCONNECTED" if self._state.port else "SOFTWARE_MIRROR")
+            )
             return {
                 "connected": self._state.connected,
+                "oled_status": oled_status,
                 "port": self._state.port,
                 "firmware_version": self._state.firmware_version,
                 "boot_id": self._state.boot_id,
@@ -315,6 +354,20 @@ class MonitorConsoleController:
                             "Stop must first be cleared by an authorised operator using PayGuard recovery.",
                             seq,
                         )
+                    try:
+                        self.svc.audit.append_event(
+                            event_type="UNAUTHORISED_RESUME_ATTEMPTED",
+                            owner_id=self.svc.settings.owner_id,
+                            actor=source,
+                            entity_type="owner",
+                            entity_id=self.svc.settings.owner_id,
+                            outcome="DENIED",
+                            reason_code=ReasonCode.STOPPED.value,
+                            created_at=self.svc.clock.now_ts(),
+                            details={"button": btn, "seq": seq, "detail": "Attempted Resume while emergency stop is active."},
+                        )
+                    except Exception:
+                        pass
                     self._publish_update()
                     return {
                         "ok": False,

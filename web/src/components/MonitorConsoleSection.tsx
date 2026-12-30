@@ -11,6 +11,8 @@ interface MonitorConsoleSectionProps {
   monitor: MonitorStatus | null
   demoMode: boolean
   isOwner: boolean
+  displayState?: string
+  displayVerified?: boolean
   onRefresh: () => Promise<void>
 }
 
@@ -25,6 +27,8 @@ export function MonitorConsoleSection({
   monitor,
   demoMode,
   isOwner,
+  displayState,
+  displayVerified,
   onRefresh,
 }: MonitorConsoleSectionProps) {
   const [busy, setBusy] = useState(false)
@@ -144,7 +148,21 @@ export function MonitorConsoleSection({
         </div>
       </div>
 
-      <div className="monitor-stat-strip">
+      <div className="monitor-stat-strip" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))' }}>
+        <div className="monitor-stat">
+          <span className="field-label mono">OLED STATUS</span>
+          <span className={`monitor-stat-val ${displayState === 'fault' ? 'bad-text' : monitor.connected || displayVerified ? 'ok-text' : ''}`} data-testid="monitor-oled-status">
+            {monitor.oled_status === 'CONNECTED'
+              ? 'USB OLED OK'
+              : monitor.oled_status === 'DISCONNECTED'
+              ? 'DISCONNECTED'
+              : displayState === 'fault'
+              ? 'FAULT'
+              : displayVerified
+              ? 'MIRROR OK'
+              : 'UNVERIFIED'}
+          </span>
+        </div>
         <div className="monitor-stat">
           <span className="field-label mono">ACTIVE REQUESTS</span>
           <span className="monitor-stat-val num" data-testid="monitor-active-count">

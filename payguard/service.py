@@ -701,7 +701,7 @@ class PayGuardService:
 
         conn = self.open_conn()
         try:
-            merchant = self.merchants.get_merchant(seller_id) if seller_id in ("redbus_demo", "other_demo") else None
+            merchant = self.merchants.get_merchant(seller_id, conn=conn) if seller_id in ("redbus_demo", "other_demo") else None
             dest_ref = merchant.destination_ref if merchant else f"{seller_id}_v1"
             task_id = f"tsk_{random_id_hex()[:12]}"
             now = self.clock.now_ts()
@@ -855,7 +855,7 @@ class PayGuardService:
             if not snap.display_verified:
                 raise ServiceError(ReasonCode.DISPLAY_UNVERIFIED, REASON_DESCRIPTIONS[ReasonCode.DISPLAY_UNVERIFIED], 409)
 
-            merchant = self.merchants.get_merchant(seller_id)
+            merchant = self.merchants.get_merchant(seller_id, conn=conn)
             if merchant is None:
                 raise ServiceError(ReasonCode.UNKNOWN_SELLER, REASON_DESCRIPTIONS[ReasonCode.UNKNOWN_SELLER], 400)
             if amount_paise > int(owner_row["daily_limit_paise"]):
@@ -1307,7 +1307,7 @@ class PayGuardService:
                 raise ServiceError(ReasonCode.NOT_FOUND, f"Quote {quote_id} not found.", 404)
             quote, note_excerpt, _ = q_pair
             excerpt = untrusted_excerpt if untrusted_excerpt is not None else note_excerpt
-            merchant = self.merchants.get_merchant(quote.seller_id)
+            merchant = self.merchants.get_merchant(quote.seller_id, conn=conn)
 
             # Preflight checks BEFORE prompting anyone on the physical device!
             preflight_fail: tuple[ReasonCode, str, str] | None = None
@@ -1559,7 +1559,7 @@ class PayGuardService:
                 raise ServiceError(ReasonCode.NOT_FOUND, f"Quote {quote_id} not found.", 404)
             quote, note_excerpt, _ = q_pair
             excerpt = untrusted_excerpt if untrusted_excerpt is not None else note_excerpt
-            merchant = self.merchants.get_merchant(quote.seller_id)
+            merchant = self.merchants.get_merchant(quote.seller_id, conn=conn)
 
             perm_row: sqlite3.Row | None = None
             if permission_id:

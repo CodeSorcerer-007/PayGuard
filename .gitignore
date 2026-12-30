@@ -28,6 +28,7 @@ test-results/
 # Firmware
 firmware/.pio/
 firmware/.vscode/
+firmware/arduino/*/build/
 
 # Android
 android/.gradle/

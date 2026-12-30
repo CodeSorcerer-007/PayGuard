@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ class MerchantRegistry:
         self._keys_dir = keys_dir
         self._environment = environment
         self._signing_keys: dict[str, SigningKey] = {}
+        self._lock = threading.RLock()
 
     def ensure_seeded(self, clock: Clock) -> None:
         specs = [
@@ -56,7 +58,7 @@ class MerchantRegistry:
             },
         ]
         now = clock.now_ts()
-        with immediate_tx(self._conn):
+        with self._lock, immediate_tx(self._conn):
             for spec in specs:
                 sk = load_or_create_seed_file(self._keys_dir / f"merchant_{spec['seller_id']}.seed")
                 self._signing_keys[spec["seller_id"]] = sk
@@ -95,15 +97,22 @@ class MerchantRegistry:
                     )
 
     def get_signing_key(self, seller_id: str) -> SigningKey:
-        if seller_id not in self._signing_keys:
-            sk = load_or_create_seed_file(self._keys_dir / f"merchant_{seller_id}.seed")
-            self._signing_keys[seller_id] = sk
-        return self._signing_keys[seller_id]
+        with self._lock:
+            if seller_id not in self._signing_keys:
+                sk = load_or_create_seed_file(self._keys_dir / f"merchant_{seller_id}.seed")
+                self._signing_keys[seller_id] = sk
+            return self._signing_keys[seller_id]
 
-    def get_merchant(self, seller_id: str) -> MerchantRecord | None:
-        row = self._conn.execute(
-            "SELECT * FROM merchants WHERE seller_id = ?", (seller_id,)
-        ).fetchone()
+    def get_merchant(self, seller_id: str, conn: sqlite3.Connection | None = None) -> MerchantRecord | None:
+        if conn is not None and conn is not self._conn:
+            row = conn.execute(
+                "SELECT * FROM merchants WHERE seller_id = ?", (seller_id,)
+            ).fetchone()
+        else:
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT * FROM merchants WHERE seller_id = ?", (seller_id,)
+                ).fetchone()
         if row is None:
             return None
         return MerchantRecord(
@@ -117,8 +126,12 @@ class MerchantRegistry:
             default_allowed=bool(row["default_allowed"]),
         )
 
-    def list_merchants(self) -> list[MerchantRecord]:
-        rows = self._conn.execute("SELECT * FROM merchants ORDER BY seller_id").fetchall()
+    def list_merchants(self, conn: sqlite3.Connection | None = None) -> list[MerchantRecord]:
+        if conn is not None and conn is not self._conn:
+            rows = conn.execute("SELECT * FROM merchants ORDER BY seller_id").fetchall()
+        else:
+            with self._lock:
+                rows = self._conn.execute("SELECT * FROM merchants ORDER BY seller_id").fetchall()
         return [
             MerchantRecord(
                 seller_id=r["seller_id"],
@@ -208,8 +221,8 @@ class MerchantRegistry:
             last = "0" if sig_hex[-1] != "0" else "1"
             sig_hex = sig_hex[:-1] + last
 
-        def _insert() -> None:
-            self._conn.execute(
+        def _insert(target_conn: sqlite3.Connection) -> None:
+            target_conn.execute(
                 """
                 INSERT INTO quotes (
                     quote_id, seller_id, destination_ref, destination_version,
@@ -244,11 +257,12 @@ class MerchantRegistry:
                 ),
             )
 
-        if commit:
-            with immediate_tx(self._conn):
-                _insert()
-        else:
-            _insert()
+        with self._lock:
+            if commit:
+                with immediate_tx(self._conn):
+                    _insert(self._conn)
+            else:
+                _insert(self._conn)
 
         return QuoteRecord(
             quote_id=qid,
@@ -274,8 +288,12 @@ class MerchantRegistry:
             is_paid=False,
         )
 
-    def get_quote(self, quote_id: str) -> tuple[QuoteRecord, str | None, str | None] | None:
-        row = self._conn.execute("SELECT * FROM quotes WHERE quote_id = ?", (quote_id,)).fetchone()
+    def get_quote(self, quote_id: str, conn: sqlite3.Connection | None = None) -> tuple[QuoteRecord, str | None, str | None] | None:
+        if conn is not None and conn is not self._conn:
+            row = conn.execute("SELECT * FROM quotes WHERE quote_id = ?", (quote_id,)).fetchone()
+        else:
+            with self._lock:
+                row = self._conn.execute("SELECT * FROM quotes WHERE quote_id = ?", (quote_id,)).fetchone()
         if row is None:
             return None
         body = json.loads(row["body_json"])

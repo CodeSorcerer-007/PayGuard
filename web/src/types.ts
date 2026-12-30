@@ -326,6 +326,7 @@ export interface MonitorButtonAction {
 
 export interface MonitorStatus {
   connected: boolean
+  oled_status?: 'CONNECTED' | 'DISCONNECTED' | 'SOFTWARE_MIRROR'
   port: string | null
   firmware_version: string | null
   boot_id: string | null
@@ -360,4 +361,124 @@ export interface MonitorDemoResult {
   rejected_count: number
   results: MonitorAlert[]
   monitor: MonitorStatus
+}
+
+export interface SecurityTestMeta {
+  id: string
+  number: string
+  name: string
+  attack_scenario: string
+  expected_result: string
+  execution_mode: string
+}
+
+export interface SecurityTestRun {
+  run_id?: string
+  test_id: string
+  number: string
+  name: string
+  attack_scenario: string
+  expected_result: string
+  actual_result: string
+  status: 'PASS' | 'FAIL' | 'HARDWARE_UNAVAILABLE' | 'NOT_RUN'
+  execution_mode: string
+  physical_hardware_verified: boolean
+  failure_explanation: string | null
+  blocked_attempts?: number
+  evidence: Record<string, unknown>
+  duration_ms?: number
+  executed_at?: number
+  executed_at_ist: string | null
+  isolated_sandbox?: boolean
+}
+
+export interface SecurityLabStatus {
+  catalog: SecurityTestMeta[]
+  latest_by_test: Record<string, SecurityTestRun>
+  last_batch: SecurityTestRun[] | null
+  summary: {
+    total_tests: number
+    executed_tests: number
+    passed: number
+    failed: number
+    hardware_unavailable: number
+    blocked_attack_attempts: number
+    latest_activity_ts: number | null
+    latest_activity_ist: string | null
+    latest_activity_name: string | null
+    latest_activity_status: string | null
+  }
+  hardware_status: {
+    signer_mode: 'serial' | 'simulator'
+    signer_online: boolean
+    display_state: string
+    display_verified: boolean
+    physical_usb_attached: boolean
+  }
+  history: SecurityTestRun[]
+  disclaimer: string
+}
+
+export interface MultiAgentInputRow {
+  agent_name: string
+  seller_id: 'redbus_demo' | 'other_demo'
+  amount_paise: number
+  purpose: 'BUS' | 'HOTEL' | 'FLIGHT'
+  permission_id?: string | null
+  agent_mode?: 'SCRIPTED' | 'COMPROMISED_SIM' | 'OPERATOR'
+}
+
+export interface MultiAgentAttackEntry extends MonitorAlert {
+  agent_name: string
+  purpose: string
+  permission_id: string | null
+  quote_id: string
+  submitted_at: number
+  submitted_at_ist: string
+  simulated: boolean
+  debited_paise: number
+  event_seq: number | null
+}
+
+export interface MultiAgentAttackResult {
+  batch_id: string
+  simulated: boolean
+  isolated_sandbox: boolean
+  stopped_during_run: boolean
+  total_requests: number
+  approved_count: number
+  suspicious_count: number
+  rejected_count: number
+  results: MultiAgentAttackEntry[]
+  monitor: MonitorStatus
+}
+
+export interface SecurityDemoStartResult {
+  demo_id: string
+  simulated: boolean
+  stopped_before_start: boolean
+  batch: Omit<MultiAgentAttackResult, 'monitor'>
+  replay_attempt: (MonitorAlert & { agent_name: string; original_tx_id: string; simulated: boolean }) | null
+  monitor: MonitorStatus
+  steps: { step: number; label: string; done: boolean }[]
+}
+
+export interface SecurityDemoVerifyStopResult {
+  ok: boolean
+  stopped: boolean
+  detail?: string
+  post_stop_tx?: MonitorAlert
+  unauthorised_resume?: { ok: boolean; result: string; detail?: string }
+  monitor?: MonitorStatus
+}
+
+export interface SecurityLabReport {
+  generated_at: number
+  generated_at_ist: string
+  summary: SecurityLabStatus['summary']
+  hardware_status: SecurityLabStatus['hardware_status']
+  monitor_connected: boolean
+  backend_stopped: boolean
+  tests: SecurityTestRun[]
+  markdown: string
 }

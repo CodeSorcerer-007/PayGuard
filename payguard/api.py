@@ -35,6 +35,15 @@ from payguard.hardware import classify_runtime_profile, list_serial_ports, valid
 from payguard.monitor_console import MonitorConsoleController, MonitorSerialBridge, run_multi_agent_demo
 from payguard.reasons import ReasonCode
 from payguard.scenarios import SCENARIO_CATALOG, run_attack_scenario
+from payguard.security_lab import (
+    build_security_report,
+    run_all_security_tests,
+    run_multi_agent_attack,
+    run_security_test,
+    security_lab_status,
+    start_security_demo,
+    verify_demo_stop_and_resume,
+)
 from payguard.service import PayGuardService, ServiceError
 from payguard.signer import SimulatorSignerTransport
 from payguard.verify import verify_evidence
@@ -169,6 +178,27 @@ class MonitorDemoRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     include_suspicious: bool = True
     seed_permission_if_missing: bool = True
+
+
+class SecurityLabRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    test_id: str = Field(default="all", min_length=2, max_length=64)
+
+
+class MultiAgentItemRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    agent_name: str = Field(min_length=1, max_length=32)
+    seller_id: Literal["redbus_demo", "other_demo"] = "redbus_demo"
+    amount_paise: int = Field(ge=100, le=5_000_000)
+    purpose: Literal["BUS", "HOTEL", "FLIGHT"] = "BUS"
+    permission_id: str | None = Field(default=None, max_length=64)
+    agent_mode: Literal["SCRIPTED", "COMPROMISED_SIM", "OPERATOR"] | None = None
+
+
+class MultiAgentAttackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    requests: list[MultiAgentItemRequest] | None = Field(default=None, max_length=10)
+    isolated_sandbox: bool = False
 
 
 class RuntimeModeRequest(BaseModel):
@@ -880,6 +910,58 @@ def create_app(
             seed_permission_if_missing=seed_perm,
         )
         return {**result, "monitor": monitor_ctrl.status_dict()}
+
+    # --- Additive Security Testing Lab Endpoints (SECURATHON '26) ---
+
+    @app.get("/api/security-lab/status")
+    def get_security_lab_status(p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner", "viewer")
+        return security_lab_status(svc)
+
+    @app.post("/api/security-lab/run")
+    def run_security_lab_test(body: SecurityLabRunRequest, p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner")
+        if not cfg.demo_mode:
+            raise HTTPException(status_code=403, detail="Security Testing Lab disabled outside demo mode.")
+        if body.test_id == "all":
+            return run_all_security_tests(svc)
+        try:
+            res = run_security_test(svc, body.test_id)
+            return {"result": res, "lab": security_lab_status(svc)}
+        except ValueError as exc:
+            raise ServiceError(ReasonCode.INVALID_INPUT, str(exc), 400) from exc
+
+    @app.post("/api/security-lab/multi-agent")
+    def run_security_lab_multi_agent(body: MultiAgentAttackRequest | None = None, p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner")
+        if not cfg.demo_mode:
+            raise HTTPException(status_code=403, detail="Multi-agent attack simulator disabled outside demo mode.")
+        items = [r.model_dump() for r in body.requests] if (body and body.requests) else None
+        isolated = body.isolated_sandbox if body else False
+        try:
+            res = run_multi_agent_attack(svc, requests=items, isolated_sandbox=isolated)
+        except ValueError as exc:
+            raise ServiceError(ReasonCode.INVALID_INPUT, str(exc), 400) from exc
+        return {**res, "monitor": monitor_ctrl.status_dict()}
+
+    @app.post("/api/security-lab/demo/start")
+    def start_security_demo_endpoint(p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner")
+        if not cfg.demo_mode:
+            raise HTTPException(status_code=403, detail="Security demo disabled outside demo mode.")
+        return start_security_demo(svc, monitor_ctrl)
+
+    @app.post("/api/security-lab/demo/verify-stop")
+    def verify_security_demo_stop(p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner")
+        if not cfg.demo_mode:
+            raise HTTPException(status_code=403, detail="Security demo disabled outside demo mode.")
+        return verify_demo_stop_and_resume(svc, monitor_ctrl)
+
+    @app.get("/api/security-lab/report")
+    def get_security_lab_report(p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        require_roles(p, "owner", "viewer")
+        return build_security_report(svc, monitor_ctrl)
 
     # --- Authenticated WebSocket ---
 

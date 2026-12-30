@@ -4,18 +4,20 @@ import { AlertTriangle, Check, X } from 'lucide-react'
 import { api } from '../api'
 import { formatInr, formatIst, shortHex } from '../format'
 import { humanReasonHeadline, humanScenarioInfo, humanSeller } from '../humanize'
-import type { DashboardSnapshot, TransactionRecord, VerifyReport } from '../types'
+import type { DashboardSnapshot, MonitorStatus, TransactionRecord, VerifyReport } from '../types'
 import { DualModePanel } from './DualModePanel'
 import { PanelCard } from './MagicPrimitives'
+import { SecurityTestingLab } from './SecurityTestingLab'
 import { RaceResultGrid, SplitAllowanceBar } from './StageChoreography'
 import { ScenarioIcon } from './StageVisuals'
 import { SwissHeadline } from './SwissChrome'
 
-export type LabTab = 'defenses' | 'device' | 'verify' | 'rules'
+export type LabTab = 'defenses' | 'security' | 'device' | 'verify' | 'rules'
 const SWISS_EASE = [0.16, 1, 0.3, 1] as const
 
 interface Props {
   snapshot: DashboardSnapshot
+  monitor?: MonitorStatus | null
   isOwner: boolean
   busy: boolean
   requestedTab?: LabTab
@@ -92,7 +94,7 @@ function summarizeScenarioOutcome(result: Record<string, unknown>): {
   }
 }
 
-export function SafetyLab({ snapshot, isOwner, busy, requestedTab, onTabChange, onRefresh, onSelectTx, onResume, onSimAction }: Props) {
+export function SafetyLab({ snapshot, monitor = null, isOwner, busy, requestedTab, onTabChange, onRefresh, onSelectTx, onResume, onSimAction }: Props) {
   const [subTab, setSubTab] = useState<LabTab>(requestedTab || 'defenses')
   const reduce = useReducedMotion()
 
@@ -120,6 +122,7 @@ export function SafetyLab({ snapshot, isOwner, busy, requestedTab, onTabChange, 
         {(
           [
             ['defenses', 'Test Defenses'],
+            ['security', 'Security Testing Lab'],
             ['device', 'My Key & Device'],
             ['verify', 'Verify Receipt'],
             ['rules', 'Spending Rules'],
@@ -155,6 +158,17 @@ export function SafetyLab({ snapshot, isOwner, busy, requestedTab, onTabChange, 
         >
           {subTab === 'defenses' && (
             <DefensesPanel snapshot={snapshot} isOwner={isOwner} onRefresh={onRefresh} onSelectTx={onSelectTx} />
+          )}
+          {subTab === 'security' && (
+            <SecurityTestingLab
+              snapshot={snapshot}
+              monitor={monitor}
+              isOwner={isOwner}
+              busy={busy}
+              onRefresh={onRefresh}
+              onResume={onResume}
+              onSimAction={onSimAction}
+            />
           )}
           {subTab === 'device' && (
             <DevicePanel

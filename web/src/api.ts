@@ -2,9 +2,16 @@ import type {
   DashboardSnapshot,
   MonitorDemoResult,
   MonitorStatus,
+  MultiAgentAttackResult,
+  MultiAgentInputRow,
   Permission,
   RuntimeModePayload,
   RuntimeStatus,
+  SecurityDemoStartResult,
+  SecurityDemoVerifyStopResult,
+  SecurityLabReport,
+  SecurityLabStatus,
+  SecurityTestRun,
   SerialPortInfo,
   TaskDraft,
   TransactionRecord,
@@ -202,4 +209,30 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  securityLabStatus: () => apiFetch<SecurityLabStatus>('/api/security-lab/status'),
+
+  runSecurityLabTest: (test_id: string) =>
+    apiFetch<{ result?: SecurityTestRun; lab?: SecurityLabStatus } & Partial<SecurityLabStatus>>('/api/security-lab/run', {
+      method: 'POST',
+      body: JSON.stringify({ test_id }),
+    }),
+
+  runMultiAgentAttack: (requests: MultiAgentInputRow[], isolated_sandbox = false) =>
+    apiFetch<MultiAgentAttackResult>('/api/security-lab/multi-agent', {
+      method: 'POST',
+      body: JSON.stringify({ requests, isolated_sandbox }),
+    }),
+
+  startSecurityDemo: () =>
+    apiFetch<SecurityDemoStartResult>('/api/security-lab/demo/start', {
+      method: 'POST',
+    }),
+
+  verifySecurityDemoStop: () =>
+    apiFetch<SecurityDemoVerifyStopResult>('/api/security-lab/demo/verify-stop', {
+      method: 'POST',
+    }),
+
+  securityLabReport: () => apiFetch<SecurityLabReport>('/api/security-lab/report'),
 }
