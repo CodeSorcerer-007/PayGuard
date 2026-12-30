@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from payguard import __version__
-from payguard.agent import LiveOllamaAdapter, run_scripted_planner
+from payguard.agent import LiveOllamaAdapter, evaluate_offers_for_limit, run_scripted_planner
 from payguard.auth import (
     Principal,
     WorkspaceCredentials,
@@ -124,6 +124,26 @@ class AgentRunRequest(BaseModel):
     mode: Literal["LIMIT", "EXACT"] = "LIMIT"
     permission_id: str | None = Field(default=None, max_length=64)
     quote_id_override: str | None = Field(default=None, max_length=64)
+
+
+class AgentReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task_id: str = Field(min_length=3, max_length=64)
+    permission_id: str | None = Field(default=None, max_length=64)
+    limit_paise: int | None = Field(default=None, ge=1)
+    inclusive_limit: bool | None = None
+    refresh: bool = False
+    high_demand_demo: bool = False
+    min_issued_at: int | None = Field(default=None, ge=0)
+
+
+class CapIncreaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task_id: str = Field(min_length=3, max_length=64)
+    proposed_cap_paise: int = Field(ge=1)
+    inclusive_limit: bool = True
+    previous_permission_id: str | None = Field(default=None, max_length=64)
+    raise_policy_cap: bool = False
 
 
 class StopRequest(BaseModel):
@@ -740,6 +760,180 @@ def create_app(
             untrusted_excerpt=chosen.get("untrusted_excerpt"),
         )
         return {"agent_status": chosen, "transaction": tx}
+
+    @app.post("/api/agent/review")
+    def review_agent_offers(body: AgentReviewRequest, p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        """Review matching offers against the current cap; if none fit, propose the lowest higher cap."""
+        require_roles(p, "owner", "agent", "viewer")
+        if body.high_demand_demo:
+            require_roles(p, "owner")
+            if not cfg.demo_mode:
+                raise HTTPException(status_code=403, detail="High-demand demo fares disabled outside demo mode.")
+        if body.refresh:
+            require_roles(p, "owner", "agent")
+
+        task = svc.get_task(body.task_id)
+        pol = svc.get_policy()
+        daily_remaining = max(0, int(pol["daily_limit_paise"]) - int(pol["spent_today_ist_paise"]))
+
+        perm: dict[str, Any] | None = None
+        if body.permission_id:
+            perm = svc.get_permission(body.permission_id, owner_id=p.owner_id)
+        else:
+            perm = next(
+                (pm for pm in svc.list_permissions() if pm["status"] == "ACTIVE" and pm["remaining_uses"] > 0),
+                None,
+            )
+
+        if body.limit_paise is not None:
+            eff_limit = validate_paise(body.limit_paise)
+            eff_incl = bool(body.inclusive_limit if body.inclusive_limit is not None else task["inclusive_limit"])
+        elif perm is not None:
+            eff_limit = int(perm["remaining_paise"])
+            eff_incl = bool(perm["inclusive_limit"])
+        else:
+            eff_limit = int(task["limit_paise"])
+            eff_incl = bool(task["inclusive_limit"])
+
+        batch_issued_at: int | None = body.min_issued_at
+        if body.high_demand_demo:
+            offers = svc.merchants.issue_high_demand_catalogue(
+                svc.clock,
+                origin=task["origin"],
+                destination=task["destination"],
+                travel_date=task["travel_date"],
+                passengers=task["passengers"],
+            )
+            batch_issued_at = min((int(o["issued_at"]) for o in offers), default=svc.clock.now_ts())
+        else:
+            offers = svc.search_tickets(
+                origin=task["origin"],
+                destination=task["destination"],
+                travel_date=task["travel_date"],
+                passengers=task["passengers"],
+                refresh=body.refresh,
+            )
+            if body.min_issued_at is not None:
+                offers = [o for o in offers if int(o["issued_at"]) >= int(body.min_issued_at)]
+
+        review = evaluate_offers_for_limit(
+            offers,
+            preferred_seller=task["seller_id"],
+            purpose=task["purpose"],
+            origin=task["origin"],
+            destination=task["destination"],
+            travel_date=task["travel_date"],
+            passengers=task["passengers"],
+            limit_paise=eff_limit,
+            inclusive_limit=eff_incl,
+            max_tx_paise=int(pol["max_tx_paise"]),
+            daily_remaining_paise=daily_remaining,
+            now_ts=svc.clock.now_ts(),
+        )
+
+        if p.role in ("owner", "agent") and review["status"] == "LIMIT_TOO_LOW":
+            lowest = review["lowest_above_limit"]
+            svc.record_agent_event(
+                event_type="AGENT_LIMIT_TOO_LOW",
+                actor=p.caller_id,
+                outcome="REVIEW",
+                reason_code=ReasonCode.LIMIT_EXCEEDED.value,
+                entity_type="task",
+                entity_id=task["task_id"],
+                details={
+                    "current_limit_paise": eff_limit,
+                    "proposed_cap_paise": review["proposed_cap_paise"],
+                    "lowest_quote_id": lowest["quote_id"] if lowest else None,
+                    "preferred_seller": task["seller_id"],
+                },
+            )
+
+        return {
+            **review,
+            "task_id": task["task_id"],
+            "permission_id": perm["permission_id"] if perm else None,
+            "batch_issued_at": batch_issued_at,
+            "max_tx_paise": int(pol["max_tx_paise"]),
+            "daily_limit_paise": int(pol["daily_limit_paise"]),
+            "daily_remaining_paise": daily_remaining,
+            "offers": offers,
+        }
+
+    @app.post("/api/agent/request-cap-increase")
+    def request_cap_increase(body: CapIncreaseRequest, p: Principal = Depends(current_principal)) -> dict[str, Any]:
+        """Owner-only explicit consent step: create a NEW Key-signing challenge for the proposed cap.
+
+        Never auto-approves, never modifies an existing signed permission, and never bypasses
+        STOP or daily spending limits.
+        """
+        require_roles(p, "owner")
+        proposed = validate_paise(body.proposed_cap_paise)
+        task = svc.get_task(body.task_id)
+        pol = svc.get_policy()
+        if pol["stopped"]:
+            raise ServiceError(ReasonCode.STOPPED, "Emergency Stop is active. Resume before requesting a higher limit.", 409)
+
+        daily_remaining = max(0, int(pol["daily_limit_paise"]) - int(pol["spent_today_ist_paise"]))
+        if proposed > daily_remaining:
+            raise ServiceError(
+                ReasonCode.DAILY_LIMIT_EXCEEDED,
+                f"Proposed cap exceeds remaining daily limit ({daily_remaining / 100:.2f} INR).",
+                400,
+            )
+
+        if proposed > int(pol["max_tx_paise"]):
+            if not body.raise_policy_cap:
+                raise ServiceError(
+                    ReasonCode.POLICY_TIGHTENED,
+                    f"Proposed cap exceeds current per-transaction policy limit ({int(pol['max_tx_paise']) / 100:.2f} INR). Confirm policy update explicitly to proceed.",
+                    400,
+                )
+            svc.update_policy(max_tx_paise=proposed)
+
+        prev_limit = int(task["limit_paise"])
+        if body.previous_permission_id:
+            try:
+                prev_perm = svc.get_permission(body.previous_permission_id, owner_id=p.owner_id)
+                prev_limit = int(prev_perm["signed_amount_paise"])
+            except ServiceError:
+                pass
+
+        chl = svc.create_limit_challenge(
+            task_id=task["task_id"],
+            seller_id=task["seller_id"],
+            purpose=task["purpose"],
+            origin=task["origin"],
+            destination=task["destination"],
+            travel_date=task["travel_date"],
+            passengers=task["passengers"],
+            amount_paise=proposed,
+            inclusive_limit=body.inclusive_limit,
+            uses=task["uses"],
+            ttl_seconds=task["ttl_seconds"],
+            review_seconds=task["review_seconds"],
+        )
+        svc.record_agent_event(
+            event_type="CAP_INCREASE_REQUESTED",
+            actor=p.caller_id,
+            outcome="AWAITING_APPROVAL",
+            reason_code=ReasonCode.OK.value,
+            entity_type="challenge",
+            entity_id=chl["challenge_id"],
+            details={
+                "task_id": task["task_id"],
+                "previous_permission_id": body.previous_permission_id,
+                "previous_limit_paise": prev_limit,
+                "proposed_cap_paise": proposed,
+                "inclusive_limit": body.inclusive_limit,
+                "policy_cap_raised": proposed > int(pol["max_tx_paise"]),
+            },
+        )
+        return {
+            **chl,
+            "previous_limit_paise": prev_limit,
+            "proposed_cap_paise": proposed,
+            "inclusive_limit": body.inclusive_limit,
+        }
 
     # --- Dashboard History, Events, Receipts & Offline Verification ---
 

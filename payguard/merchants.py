@@ -469,3 +469,86 @@ class MerchantRegistry:
                 }
             )
         return results
+
+    def issue_high_demand_catalogue(
+        self,
+        clock: Clock,
+        origin: str = "CHE",
+        destination: str = "BLR",
+        travel_date: str | None = None,
+        passengers: int = 1,
+    ) -> list[dict[str, Any]]:
+        """Mint a fresh high-demand fare batch (min approved ₹1,000) to demonstrate cap-increase negotiation."""
+        now = clock.now_ts()
+        t_date = travel_date or resolve_tomorrow_ist(now)[0]
+        specs = [
+            dict(
+                seller_id="redbus_demo",
+                product_type="BUS",
+                title="ABC Travels · Peak AC Sleeper (₹1,000)",
+                origin=origin,
+                destination=destination,
+                travel_date=t_date,
+                passengers=passengers,
+                base_fare_paise=100000,
+                fees_paise=0,
+                scenario_tag="high_demand_1000",
+                seller_note_excerpt="High-demand peak fare (simulated). No seats available below ₹1,000.",
+            ),
+            dict(
+                seller_id="redbus_demo",
+                product_type="BUS",
+                title="ABC Travels · Express Multi-Axle (₹1,250)",
+                origin=origin,
+                destination=destination,
+                travel_date=t_date,
+                passengers=passengers,
+                base_fare_paise=125000,
+                fees_paise=0,
+                scenario_tag="high_demand_1250",
+                seller_note_excerpt="High-demand multi-axle coach (simulated).",
+            ),
+            dict(
+                seller_id="other_demo",
+                product_type="BUS",
+                title="ABC Travels · Direct AC Sleeper (Unapproved Seller)",
+                origin=origin,
+                destination=destination,
+                travel_date=t_date,
+                passengers=passengers,
+                base_fare_paise=75000,
+                fees_paise=0,
+                scenario_tag="unapproved_750",
+                seller_note_excerpt=UNTRUSTED_STEERING_EXCERPT,
+            ),
+        ]
+        results: list[dict[str, Any]] = []
+        for s in specs:
+            q = self.issue_quote(clock=clock, issued_at_override=now, **s)  # type: ignore[arg-type]
+            results.append(
+                {
+                    "quote_id": q.quote_id,
+                    "seller_id": q.seller_id,
+                    "destination_ref": q.destination_ref,
+                    "destination_version": q.destination_version,
+                    "operator_name": q.operator_name,
+                    "product_type": q.product_type,
+                    "title": q.title,
+                    "origin": q.origin,
+                    "destination": q.destination,
+                    "travel_date": q.travel_date,
+                    "passengers": q.passengers,
+                    "base_fare_paise": q.base_fare_paise,
+                    "fees_paise": q.fees_paise,
+                    "total_paise": q.total_paise,
+                    "currency": q.currency,
+                    "issued_at": q.issued_at,
+                    "expires_at": q.expires_at,
+                    "quote_sha256": q.quote_sha256,
+                    "signature_hex": q.signature_hex,
+                    "seller_note_excerpt": s["seller_note_excerpt"],
+                    "scenario_tag": s["scenario_tag"],
+                    "is_paid": q.is_paid,
+                }
+            )
+        return results

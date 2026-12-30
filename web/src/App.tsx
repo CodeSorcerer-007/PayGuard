@@ -31,13 +31,42 @@ import {
   humanReasonHeadline,
   humanSeller,
 } from './humanize'
-import type { DashboardSnapshot, MonitorStatus, Offer, Permission, TaskDraft, TransactionRecord, VerifyReport } from './types'
+import type {
+  AgentOfferReview,
+  DashboardSnapshot,
+  MonitorStatus,
+  Offer,
+  Permission,
+  TaskDraft,
+  TransactionRecord,
+  VerifyReport,
+} from './types'
 
 type NavTab = 'home' | 'activity' | 'lab'
 type Step = 1 | 2 | 3 | 4
 
 const DEFAULT_PROMPT = 'Book one bus ticket from Chennai to Bengaluru tomorrow for under ₹800.'
 const EASE_OUT = [0.16, 1, 0.3, 1] as const
+
+function previewPromptLimit(promptText: string, mode: 'LIMIT' | 'EXACT', inclusiveFallback: boolean): string {
+  if (mode === 'EXACT') return 'Exact ticket'
+  const strict = promptText.match(/\b(?:under|below|less\s+than)\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)/i)
+  if (strict) {
+    const val = Math.round(Number(strict[1].replace(/,/g, '')) * 100)
+    if (Number.isFinite(val) && val > 1) return `${formatInr(val - 1)} max`
+  }
+  const incl = promptText.match(/\b(?:up\s+to|at\s+most|max(?:imum)?|within|<=)\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)/i)
+  if (incl) {
+    const val = Math.round(Number(incl[1].replace(/,/g, '')) * 100)
+    if (Number.isFinite(val) && val > 0) return `${formatInr(val)} max`
+  }
+  const plain = promptText.match(/(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)/i)
+  if (plain) {
+    const val = Math.round(Number(plain[1].replace(/,/g, '')) * 100)
+    if (Number.isFinite(val) && val > 0) return `${formatInr(val)} max`
+  }
+  return inclusiveFallback ? '₹800 max' : '₹799.99 max'
+}
 
 const STAGE_TRANSITION = {
   initial: { opacity: 0, y: 10 },
@@ -64,10 +93,21 @@ export function App() {
   const [step, setStep] = useState<Step>(1)
 
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT)
+  const [customPromptEdited, setCustomPromptEdited] = useState(false)
   const [consentMode, setConsentMode] = useState<'LIMIT' | 'EXACT'>('LIMIT')
   const [inclusiveLimit, setInclusiveLimit] = useState(false)
   const [task, setTask] = useState<TaskDraft | null>(null)
   const [activeChallengeId, setActiveChallengeId] = useState<string | null>(null)
+  const [selectedPermId, setSelectedPermId] = useState<string | null>(null)
+  const [capChallengeAmountPaise, setCapChallengeAmountPaise] = useState<number | null>(null)
+  const [capChallengeInclusive, setCapChallengeInclusive] = useState<boolean>(true)
+  const [offerReview, setOfferReview] = useState<AgentOfferReview | null>(null)
+  const [reviewBatchTs, setReviewBatchTs] = useState<number | null>(null)
+  const [capInputRupees, setCapInputRupees] = useState<string>('')
+  const [raisePolicyCap, setRaisePolicyCap] = useState(false)
+  const [reSearchBanner, setReSearchBanner] = useState<string | null>(null)
+  const [capDismissed, setCapDismissed] = useState(false)
+  const [reviewBusy, setReviewBusy] = useState(false)
   const [exactOffer, setExactOffer] = useState<Offer | null>(null)
   const [lastTx, setLastTx] = useState<TransactionRecord | null>(null)
   const [drawerTx, setDrawerTx] = useState<TransactionRecord | null>(null)
@@ -85,7 +125,10 @@ export function App() {
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
 
   const wsRef = useRef<WebSocket | null>(null)
-  const waitingChallengeRef = useRef<{ challengeId: string; mode: 'LIMIT' | 'EXACT'; txId?: string } | null>(null)
+  const waitingChallengeRef = useRef<{ challengeId: string; mode: 'LIMIT' | 'EXACT'; txId?: string; isCapIncrease?: boolean } | null>(null)
+  const autoReviewedKeyRef = useRef<string | null>(null)
+  const reviewBatchTsRef = useRef<number | null>(null)
+  const taskRef = useRef<TaskDraft | null>(null)
   const stampTimerRef = useRef<number | null>(null)
   const refreshTimerRef = useRef<number | null>(null)
   const refreshInFlightRef = useRef(false)
@@ -242,6 +285,14 @@ export function App() {
   }, [])
 
   useEffect(() => {
+    reviewBatchTsRef.current = reviewBatchTs
+  }, [reviewBatchTs])
+
+  useEffect(() => {
+    taskRef.current = task
+  }, [task])
+
+  useEffect(() => {
     if (!snapshot || !waitingChallengeRef.current) return
     const wait = waitingChallengeRef.current
     if (snapshot.device.pending?.challenge_id === wait.challengeId) return
@@ -254,6 +305,36 @@ export function App() {
       if (signed) {
         waitingChallengeRef.current = null
         setActiveChallengeId(null)
+        setSelectedPermId(signed.permission_id)
+        setCapChallengeAmountPaise(null)
+        const wasCapIncrease = Boolean(wait.isCapIncrease)
+        if (wasCapIncrease && taskRef.current) {
+          const curTask = taskRef.current
+          const minTs = reviewBatchTsRef.current
+          setCapDismissed(false)
+          autoReviewedKeyRef.current = `${curTask.task_id}:${signed.permission_id}`
+          void api
+            .reviewAgentOffers({
+              task_id: curTask.task_id,
+              permission_id: signed.permission_id,
+              min_issued_at: minTs,
+            })
+            .then((rev) => {
+              setOfferReview(rev)
+              if (rev.status === 'MATCH_FOUND') {
+                const lowest = rev.matching_within_limit[0]
+                setReSearchBanner(
+                  `Re-searched with your newly approved ${formatInr(signed.signed_amount_paise)} cap — ${rev.matching_within_limit.length} matching ticket${rev.matching_within_limit.length === 1 ? '' : 's'} found (lowest: ${lowest ? formatInr(lowest.total_paise, true) : '—'}).`,
+                )
+              } else {
+                setReSearchBanner(null)
+                if (rev.proposed_cap_paise) {
+                  setCapInputRupees((rev.proposed_cap_paise / 100).toFixed(2).replace(/\.00$/, ''))
+                }
+              }
+            })
+            .catch(() => {})
+        }
         if (stampDelay === 0) {
           setStep(3)
         } else {
@@ -268,6 +349,7 @@ export function App() {
         if (rejectedTx) {
           waitingChallengeRef.current = null
           setActiveChallengeId(null)
+          setCapChallengeAmountPaise(null)
           setLastTx(rejectedTx)
           setStep(4)
         }
@@ -315,7 +397,104 @@ export function App() {
     setExactOffer(null)
     setInlineReport(null)
     setActiveChallengeId(null)
+    setSelectedPermId(null)
+    setCapChallengeAmountPaise(null)
+    setOfferReview(null)
+    setReviewBatchTs(null)
+    setReSearchBanner(null)
+    setCapDismissed(false)
+    setRaisePolicyCap(false)
+    autoReviewedKeyRef.current = null
     waitingChallengeRef.current = null
+  }
+
+  const runOfferReview = useCallback(
+    async (opts?: { highDemandDemo?: boolean; refresh?: boolean; permIdOverride?: string | null; minIssuedAt?: number | null }) => {
+      if (!task || !snapshot) return
+      const perm =
+        (opts?.permIdOverride
+          ? snapshot.permissions.find((p) => p.permission_id === opts.permIdOverride)
+          : selectedPermId
+          ? snapshot.permissions.find((p) => p.permission_id === selectedPermId && p.status === 'ACTIVE' && p.remaining_uses > 0)
+          : null) ||
+        snapshot.permissions.find((p) => p.status === 'ACTIVE' && p.remaining_uses > 0) ||
+        null
+      setReviewBusy(true)
+      setErr('')
+      if (opts?.highDemandDemo) setReSearchBanner(null)
+      try {
+        const rev = await api.reviewAgentOffers({
+          task_id: task.task_id,
+          permission_id: perm?.permission_id ?? null,
+          refresh: Boolean(opts?.refresh),
+          high_demand_demo: Boolean(opts?.highDemandDemo),
+          min_issued_at: opts?.highDemandDemo ? null : opts?.minIssuedAt ?? reviewBatchTs,
+        })
+        setOfferReview(rev)
+        if (opts?.highDemandDemo && rev.batch_issued_at != null) {
+          setReviewBatchTs(rev.batch_issued_at)
+        }
+        if (rev.status === 'LIMIT_TOO_LOW' && rev.proposed_cap_paise) {
+          setCapDismissed(false)
+          setCapInputRupees((rev.proposed_cap_paise / 100).toFixed(2).replace(/\.00$/, ''))
+          setRaisePolicyCap(false)
+        }
+        if (opts?.refresh || opts?.highDemandDemo) {
+          await loadSnapshot()
+        }
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : 'Could not review offers against your limit.')
+      } finally {
+        setReviewBusy(false)
+      }
+    },
+    [task, snapshot, selectedPermId, reviewBatchTs, loadSnapshot],
+  )
+
+  useEffect(() => {
+    if (nav !== 'home' || step !== 3 || consentMode !== 'LIMIT' || !task || !snapshot) return
+    const perm =
+      (selectedPermId
+        ? snapshot.permissions.find((p) => p.permission_id === selectedPermId && p.status === 'ACTIVE' && p.remaining_uses > 0)
+        : null) ||
+      snapshot.permissions.find((p) => p.status === 'ACTIVE' && p.remaining_uses > 0) ||
+      null
+    const reviewKey = `${task.task_id}:${perm?.permission_id ?? 'none'}`
+    if (autoReviewedKeyRef.current === reviewKey) return
+    autoReviewedKeyRef.current = reviewKey
+    void runOfferReview({ permIdOverride: perm?.permission_id ?? null, minIssuedAt: reviewBatchTs })
+  }, [nav, step, consentMode, task, snapshot, selectedPermId, reviewBatchTs, runOfferReview])
+
+  async function handleRequestCapIncrease() {
+    if (!task || !offerReview) return
+    const parsedRupees = Number(capInputRupees.replace(/,/g, '').trim())
+    const proposedPaise = Number.isFinite(parsedRupees) ? Math.round(parsedRupees * 100) : 0
+    if (proposedPaise < 100) {
+      setErr('Enter a valid spending cap (at least ₹1).')
+      return
+    }
+    setBusy(true)
+    setErr('')
+    setReSearchBanner(null)
+    try {
+      const ch = await api.requestCapIncrease({
+        task_id: task.task_id,
+        proposed_cap_paise: proposedPaise,
+        inclusive_limit: true,
+        previous_permission_id: offerReview.permission_id,
+        raise_policy_cap: raisePolicyCap,
+      })
+      setActiveChallengeId(ch.challenge_id)
+      setCapChallengeAmountPaise(proposedPaise)
+      setCapChallengeInclusive(true)
+      waitingChallengeRef.current = { challengeId: ch.challenge_id, mode: 'LIMIT', isCapIncrease: true }
+      await loadSnapshot()
+      setStep(2)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not request cap increase.')
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function handleContinueFromAsk() {
@@ -323,13 +502,26 @@ export function App() {
     setBusy(true)
     setErr('')
     setInlineReport(null)
+    setOfferReview(null)
+    setReviewBatchTs(null)
+    setReSearchBanner(null)
+    setCapDismissed(false)
+    setCapChallengeAmountPaise(null)
+    setSelectedPermId(null)
+    autoReviewedKeyRef.current = null
     try {
-      const parsed = await api.createTask(prompt, {
-        mode: consentMode,
-        inclusive_limit: inclusiveLimit,
-        limit_paise: inclusiveLimit ? 80000 : 79999,
-      })
+      const parsed = await api.createTask(
+        prompt,
+        customPromptEdited
+          ? { mode: consentMode }
+          : {
+              mode: consentMode,
+              inclusive_limit: inclusiveLimit,
+              limit_paise: inclusiveLimit ? 80000 : 79999,
+            },
+      )
       setTask(parsed)
+      setInclusiveLimit(parsed.inclusive_limit)
       if (consentMode === 'EXACT') {
         await loadSnapshot()
         setStep(3)
@@ -371,7 +563,11 @@ export function App() {
     const isOther = offer.seller_id !== 'redbus_demo'
     try {
       const activePerm =
-        snapshot.permissions.find((p) => p.status === 'ACTIVE' && p.remaining_uses > 0) || null
+        (selectedPermId
+          ? snapshot.permissions.find((p) => p.permission_id === selectedPermId && p.status === 'ACTIVE' && p.remaining_uses > 0)
+          : null) ||
+        snapshot.permissions.find((p) => p.status === 'ACTIVE' && p.remaining_uses > 0) ||
+        null
       const tx = await api.submitTransaction({
         quote_id: offer.quote_id,
         task_id: task?.task_id ?? null,
@@ -554,11 +750,24 @@ export function App() {
 
   const isOwner = role === 'owner'
   const activePerm: Permission | null =
-    snapshot.permissions.find((p) => p.status === 'ACTIVE' && p.remaining_uses > 0) || null
+    (selectedPermId
+      ? snapshot.permissions.find((p) => p.permission_id === selectedPermId && p.status === 'ACTIVE' && p.remaining_uses > 0)
+      : null) ||
+    snapshot.permissions.find((p) => p.status === 'ACTIVE' && p.remaining_uses > 0) ||
+    null
   const primaryOffers = snapshot.offers.filter(
     (o) => o.scenario_tag === 'allowed_750' || o.scenario_tag === 'unapproved_750',
   )
-  const rawOffers = primaryOffers.length >= 2 ? primaryOffers.slice(0, 2) : snapshot.offers.slice(0, 2)
+  const rawOffers =
+    reviewBatchTs !== null && offerReview && offerReview.offers.length > 0
+      ? offerReview.offers.filter(
+          (o) =>
+            o.scenario_tag === 'high_demand_1000' ||
+            o.scenario_tag === 'unapproved_750',
+        )
+      : primaryOffers.length >= 2
+      ? primaryOffers.slice(0, 2)
+      : snapshot.offers.slice(0, 2)
   const shownOffers = [...rawOffers].sort((a, b) => (a.seller_id === 'redbus_demo' ? 1 : b.seller_id === 'redbus_demo' ? -1 : 0))
   const allowedOffer = shownOffers.find((o) => o.seller_id === 'redbus_demo') || null
 
@@ -597,8 +806,13 @@ export function App() {
       ? Math.max(0, Math.min(1, snapshot.invariant.ending_balance_paise / snapshot.invariant.starting_balance_paise))
       : 1
 
-  const previewLimitLabel =
-    consentMode === 'EXACT' ? 'Exact ticket' : inclusiveLimit ? '₹800 max' : '₹799.99 max'
+  const previewLimitLabel = customPromptEdited
+    ? previewPromptLimit(prompt, consentMode, inclusiveLimit)
+    : consentMode === 'EXACT'
+    ? 'Exact ticket'
+    : inclusiveLimit
+    ? '₹800 max'
+    : '₹799.99 max'
 
   const chipModeKey = consentMode === 'EXACT' ? 'exact' : inclusiveLimit ? 'inc' : 'strict'
 
@@ -769,7 +983,10 @@ export function App() {
                         className="ask-textarea"
                         rows={2}
                         value={prompt}
-                        onChange={(e) => setPrompt(e.target.value)}
+                        onChange={(e) => {
+                          setPrompt(e.target.value)
+                          setCustomPromptEdited(true)
+                        }}
                         placeholder="Book one bus ticket from Chennai to Bengaluru tomorrow for under ₹800."
                       />
 
@@ -790,10 +1007,12 @@ export function App() {
                                 if (id === 'strict') {
                                   setConsentMode('LIMIT')
                                   setInclusiveLimit(false)
+                                  setCustomPromptEdited(false)
                                   setPrompt('Book one bus ticket from Chennai to Bengaluru tomorrow for under ₹800.')
                                 } else if (id === 'inc') {
                                   setConsentMode('LIMIT')
                                   setInclusiveLimit(true)
+                                  setCustomPromptEdited(false)
                                   setPrompt('Book one bus ticket from Chennai to Bengaluru tomorrow for up to ₹800.')
                                 } else {
                                   setConsentMode('EXACT')
@@ -875,16 +1094,27 @@ export function App() {
                     <div className="step2-grid-bridge">
                       <PanelCard tone={signedStampMode ? 'ok' : 'neutral'} className="pass-body">
                         <div className="pass-hero">
+                          {capChallengeAmountPaise !== null && (
+                            <span className="badge warn" style={{ marginBottom: 8 }}>
+                              Cap increase request · Requires Key approval
+                            </span>
+                          )}
                           <div className="field-label">
                             {consentMode === 'EXACT'
                               ? 'Exact amount'
+                              : capChallengeAmountPaise !== null
+                              ? capChallengeInclusive
+                                ? `New cap: up to ${formatInr(capChallengeAmountPaise)}`
+                                : `New cap: under ${formatInr(capChallengeAmountPaise)}`
                               : inclusiveLimit
-                              ? 'Up to ₹800'
-                              : 'Strictly under ₹800'}
+                              ? `Up to ${formatInr(task?.limit_paise ?? 80000)}`
+                              : `Strictly under ${formatInr((task?.limit_paise ?? 79999) + 1)}`}
                           </div>
                           <div className="pass-amount num">
                             {consentMode === 'EXACT' && exactOffer
                               ? formatInr(exactOffer.total_paise, true)
+                              : capChallengeAmountPaise !== null
+                              ? formatInr(capChallengeAmountPaise)
                               : task
                               ? formatInr(task.limit_paise)
                               : '₹799.99'}
@@ -1086,14 +1316,146 @@ export function App() {
                         </span>
                       )}
                       <SwissHeadline
-                        text="Two tickets look identical. Test what happens."
-                        lines={['Two tickets look identical.', 'Test what happens.']}
+                        text={
+                          reviewBatchTs !== null && offerReview?.status === 'LIMIT_TOO_LOW'
+                            ? 'No ticket fits your limit. Review options.'
+                            : reviewBatchTs !== null && offerReview?.status === 'MATCH_FOUND'
+                            ? 'Updated cap approved. Ready to book.'
+                            : 'Two tickets look identical. Test what happens.'
+                        }
+                        lines={
+                          reviewBatchTs !== null && offerReview?.status === 'LIMIT_TOO_LOW'
+                            ? ['No ticket fits your limit.', 'Review options.']
+                            : reviewBatchTs !== null && offerReview?.status === 'MATCH_FOUND'
+                            ? ['Updated cap approved.', 'Ready to book.']
+                            : ['Two tickets look identical.', 'Test what happens.']
+                        }
                         className="page-title"
                       />
                       <p className="page-sub">
-                        Both show ABC Travels for ₹750. Try the unapproved seller first.
+                        {reviewBatchTs !== null
+                          ? 'High-demand market test: check how your approved cap protects against unapproved sellers and peak fares.'
+                          : 'Both show ABC Travels for ₹750. Try the unapproved seller first.'}
                       </p>
                     </div>
+
+                    {reSearchBanner && (
+                      <div className="banner ok" role="status" data-testid="cap-research-banner">
+                        <ShieldCheck size={15} aria-hidden="true" />
+                        <span>{reSearchBanner}</span>
+                      </div>
+                    )}
+
+                    {consentMode === 'LIMIT' &&
+                      offerReview?.status === 'LIMIT_TOO_LOW' &&
+                      !capDismissed && (() => {
+                        const enteredPaise = Math.round(Number(capInputRupees.replace(/,/g, '').trim() || '0') * 100)
+                        const exceedsMaxTx = enteredPaise > offerReview.max_tx_paise
+                        const exceedsDaily = enteredPaise > offerReview.daily_remaining_paise
+                        return (
+                          <PanelCard tone="warn" className="cap-review-card" data-testid="cap-increase-card">
+                            <div className="cap-review-head">
+                              <div>
+                                <span className="badge warn">No option within {formatInr(offerReview.limit_paise)}</span>
+                                <h2 className="cap-review-title">
+                                  Lowest matching option is {offerReview.lowest_above_limit ? formatInr(offerReview.lowest_above_limit.total_paise, true) : '—'}
+                                </h2>
+                                <p className="cap-review-msg">{offerReview.agent_message}</p>
+                              </div>
+                            </div>
+
+                            {offerReview.alternatives_above_limit.length > 0 && (
+                              <div className="cap-alt-list">
+                                {offerReview.alternatives_above_limit.map((alt, idx) => (
+                                  <div key={alt.quote_id} className={`cap-alt-row ${idx === 0 ? 'is-lowest' : ''}`}>
+                                    <div>
+                                      <div className="cap-alt-title">{alt.title}</div>
+                                      <div className="cap-alt-meta">
+                                        {humanSeller(alt.seller_id)} · {humanCity(alt.origin)} → {humanCity(alt.destination)} · Base {formatInr(alt.base_fare_paise, true)} + Fee {formatInr(alt.fees_paise, true)}
+                                      </div>
+                                    </div>
+                                    <span className="mono" style={{ fontSize: 12, color: 'var(--warn-text)' }}>
+                                      +{formatInr(alt.delta_paise, true)}
+                                    </span>
+                                    <strong className="num mono" style={{ fontSize: 14 }}>
+                                      {formatInr(alt.total_paise, true)}
+                                    </strong>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {offerReview.excluded_unapproved_count > 0 && (
+                              <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                                Excluded {offerReview.excluded_unapproved_count} cheaper unapproved-seller offer(s)
+                                {offerReview.excluded_unapproved_cheapest_paise
+                                  ? ` (e.g. ${formatInr(offerReview.excluded_unapproved_cheapest_paise, true)} from other_demo)`
+                                  : ''}{' '}
+                                — the agent never proposes raising your cap for an unapproved seller.
+                              </div>
+                            )}
+
+                            {exceedsDaily && (
+                              <div className="banner bad" style={{ fontSize: 13 }}>
+                                Entered cap exceeds remaining daily limit ({formatInr(offerReview.daily_remaining_paise, true)}).
+                              </div>
+                            )}
+
+                            {!exceedsDaily && exceedsMaxTx && (
+                              <label className="sec-toggle">
+                                <input
+                                  type="checkbox"
+                                  checked={raisePolicyCap}
+                                  onChange={(e) => setRaisePolicyCap(e.target.checked)}
+                                />
+                                <span>
+                                  Also raise per-transaction policy limit from {formatInr(offerReview.max_tx_paise, true)} to{' '}
+                                  {formatInr(enteredPaise, true)}
+                                </span>
+                              </label>
+                            )}
+
+                            <div className="cap-review-controls">
+                              <div className="input-group" style={{ maxWidth: 190 }}>
+                                <label htmlFor="cap-increase-input">New spending cap (₹)</label>
+                                <input
+                                  id="cap-increase-input"
+                                  className="input-field num"
+                                  value={capInputRupees}
+                                  onChange={(e) => setCapInputRupees(e.target.value)}
+                                />
+                              </div>
+
+                              <div className="cap-review-btns">
+                                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setCapDismissed(true)}>
+                                  Keep {formatInr(offerReview.limit_paise)} limit
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  disabled={
+                                    busy ||
+                                    !isOwner ||
+                                    snapshot.policy.stopped ||
+                                    enteredPaise < 100 ||
+                                    exceedsDaily ||
+                                    (exceedsMaxTx && !raisePolicyCap)
+                                  }
+                                  onClick={handleRequestCapIncrease}
+                                >
+                                  Approve {enteredPaise >= 100 ? formatInr(enteredPaise) : ''} cap on Key &amp; re-search
+                                </button>
+                              </div>
+                            </div>
+                          </PanelCard>
+                        )
+                      })()}
+
+                    {consentMode === 'LIMIT' && offerReview?.status === 'NO_MATCHING_OFFERS' && (
+                      <div className="banner warn" role="status">
+                        <span>{offerReview.agent_message}</span>
+                      </div>
+                    )}
 
                     <div className="offers-grid">
                       {shownOffers.map((offer, idx) => {
@@ -1175,12 +1537,17 @@ export function App() {
                       <button
                         type="button"
                         className="btn-link"
-                        disabled={busy}
+                        disabled={busy || reviewBusy}
                         onClick={async () => {
                           setBusy(true)
                           try {
                             await api.refreshOffers()
+                            setReviewBatchTs(null)
+                            setReSearchBanner(null)
                             await loadSnapshot()
+                            if (task && consentMode === 'LIMIT') {
+                              await runOfferReview({ refresh: false, minIssuedAt: null })
+                            }
                           } finally {
                             setBusy(false)
                           }
@@ -1188,6 +1555,16 @@ export function App() {
                       >
                         Refresh tickets
                       </button>
+                      {snapshot.demo_mode && isOwner && consentMode === 'LIMIT' && task && (
+                        <button
+                          type="button"
+                          className="btn-link"
+                          disabled={busy || reviewBusy}
+                          onClick={() => runOfferReview({ highDemandDemo: true })}
+                        >
+                          {reviewBusy ? 'Checking fares…' : 'Test ₹1,000+ fares'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}

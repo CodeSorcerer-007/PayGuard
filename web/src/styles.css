@@ -1109,6 +1109,20 @@ details.disclosure summary:hover { text-decoration: underline; }
 .sec-table td { padding: 10px 12px; border-bottom: 1px solid var(--border-subtle); color: var(--ink-secondary); vertical-align: middle; }
 .sec-table tr:last-child td { border-bottom: none; }
 
+/* ---------- Agent Cap-Increase Request Card ---------- */
+.cap-review-card { padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; }
+.cap-review-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.cap-review-title { margin: 4px 0 0; font-family: var(--font-display); font-size: 18px; font-weight: 700; color: var(--ink); letter-spacing: -0.02em; }
+.cap-review-msg { margin: 4px 0 0; font-size: 13.5px; color: var(--ink-secondary); line-height: 1.5; max-width: 68ch; }
+.cap-alt-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--surface); }
+.cap-alt-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 10px 14px; font-size: 13px; border-bottom: 1px solid var(--border-subtle); }
+.cap-alt-row:last-child { border-bottom: none; }
+.cap-alt-row.is-lowest { background: var(--warn-soft); }
+.cap-alt-title { font-weight: 600; color: var(--ink); }
+.cap-alt-meta { font-size: 12px; color: var(--ink-muted); }
+.cap-review-controls { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 8px; border-top: 1px solid var(--border-subtle); }
+.cap-review-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
 @media print {
   .topbar, .footer-bar, .no-print { display: none !important; }
   body, .app-shell, .drawer-panel { background: #fff !important; color: #000 !important; }

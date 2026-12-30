@@ -677,6 +677,39 @@ class PayGuardService:
             msg.update(extra)
         self.event_hub.publish_from_thread(msg)
 
+    def record_agent_event(
+        self,
+        *,
+        event_type: str,
+        actor: str,
+        outcome: str,
+        reason_code: str,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Thread-safely append a hash-chained audit event via a dedicated worker connection."""
+        conn = self.open_conn()
+        try:
+            now = self.clock.now_ts()
+            with immediate_tx(conn):
+                ev = self.audit.append_event_in_tx(
+                    conn,
+                    event_type=event_type,
+                    owner_id=self.settings.owner_id,
+                    actor=actor,
+                    entity_type=entity_type,
+                    entity_id=entity_id,
+                    outcome=outcome,
+                    reason_code=reason_code,
+                    created_at=now,
+                    details=details or {},
+                )
+            self._broadcast_event(ev)
+            return ev
+        finally:
+            conn.close()
+
     # --- Task & Offer management ---
 
     def create_task(self, *, raw_prompt: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:

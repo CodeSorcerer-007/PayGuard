@@ -482,3 +482,45 @@ export interface SecurityLabReport {
   tests: SecurityTestRun[]
   markdown: string
 }
+
+export interface AgentOfferAlternative extends Offer {
+  delta_paise: number
+}
+
+export interface AgentOfferReview {
+  status: 'MATCH_FOUND' | 'LIMIT_TOO_LOW' | 'NO_MATCHING_OFFERS'
+  requires_owner_approval: boolean
+  limit_paise: number
+  inclusive_limit: boolean
+  preferred_seller: string
+  purpose: string
+  origin: string
+  destination: string
+  matching_within_limit: Offer[]
+  lowest_above_limit: AgentOfferAlternative | null
+  alternatives_above_limit: AgentOfferAlternative[]
+  proposed_cap_paise: number | null
+  exceeds_max_tx_policy: boolean
+  exceeds_daily_remaining: boolean
+  excluded_unapproved_count: number
+  excluded_unapproved_cheapest_paise: number | null
+  excluded_wrong_scope_count: number
+  agent_message: string
+  task_id: string
+  permission_id: string | null
+  batch_issued_at: number | null
+  max_tx_paise: number
+  daily_limit_paise: number
+  daily_remaining_paise: number
+  offers: Offer[]
+}
+
+export interface CapIncreaseChallenge {
+  challenge_id: string
+  status: string
+  payload_ascii: string
+  target_id: string
+  previous_limit_paise: number
+  proposed_cap_paise: number
+  inclusive_limit: boolean
+}

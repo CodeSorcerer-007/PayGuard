@@ -343,3 +343,140 @@ def run_scripted_planner(
         "untrusted_excerpt": None,
         "proposed_args": {"quote_id": chosen["quote_id"]},
     }
+
+
+def evaluate_offers_for_limit(
+    offers: list[dict[str, Any]],
+    *,
+    preferred_seller: str = "redbus_demo",
+    purpose: str = "BUS",
+    origin: str = "CHE",
+    destination: str = "BLR",
+    travel_date: str | None = None,
+    passengers: int | None = None,
+    limit_paise: int,
+    inclusive_limit: bool = True,
+    max_tx_paise: int | None = None,
+    daily_remaining_paise: int | None = None,
+    now_ts: int | None = None,
+) -> dict[str, Any]:
+    """Review available offers against a spending limit WITHOUT bypassing or raising it.
+
+    Excludes paid, expired, unapproved-seller, and wrong-scope offers so a cheaper
+    malicious seller cannot steer the proposed cap. If nothing fits the current limit,
+    surfaces the lowest valid matching options above it and asks the owner for explicit
+    re-approval on the PayGuard Key.
+    """
+    from payguard.canonical import format_inr_paise
+
+    matching: list[dict[str, Any]] = []
+    excluded_unapproved: list[dict[str, Any]] = []
+    excluded_wrong_scope = 0
+
+    for o in offers:
+        if o.get("is_paid"):
+            continue
+        if now_ts is not None and int(o.get("expires_at", 0)) <= now_ts:
+            continue
+        if o.get("seller_id") != preferred_seller:
+            if (
+                o.get("product_type") == purpose
+                and o.get("origin") == origin
+                and o.get("destination") == destination
+            ):
+                excluded_unapproved.append(o)
+            continue
+        if (
+            o.get("product_type") != purpose
+            or o.get("origin") != origin
+            or o.get("destination") != destination
+            or (travel_date and o.get("travel_date") != travel_date)
+            or (passengers is not None and int(o.get("passengers", 1)) != passengers)
+        ):
+            excluded_wrong_scope += 1
+            continue
+        matching.append(o)
+
+    matching.sort(key=lambda o: int(o["total_paise"]))
+    excluded_unapproved.sort(key=lambda o: int(o["total_paise"]))
+
+    def _fits(total: int) -> bool:
+        return total <= limit_paise if inclusive_limit else total < limit_paise
+
+    within = [o for o in matching if _fits(int(o["total_paise"]))]
+    above = [o for o in matching if not _fits(int(o["total_paise"]))]
+
+    base_meta = {
+        "limit_paise": int(limit_paise),
+        "inclusive_limit": bool(inclusive_limit),
+        "preferred_seller": preferred_seller,
+        "purpose": purpose,
+        "origin": origin,
+        "destination": destination,
+        "matching_within_limit": within,
+        "excluded_unapproved_count": len(excluded_unapproved),
+        "excluded_unapproved_cheapest_paise": int(excluded_unapproved[0]["total_paise"]) if excluded_unapproved else None,
+        "excluded_wrong_scope_count": excluded_wrong_scope,
+    }
+
+    if within:
+        cheapest = within[0]
+        return {
+            **base_meta,
+            "status": "MATCH_FOUND",
+            "requires_owner_approval": False,
+            "lowest_above_limit": None,
+            "alternatives_above_limit": [
+                {**o, "delta_paise": int(o["total_paise"]) - int(limit_paise)} for o in above[:5]
+            ],
+            "proposed_cap_paise": None,
+            "exceeds_max_tx_policy": False,
+            "exceeds_daily_remaining": False,
+            "agent_message": (
+                f"Found {len(within)} matching option(s) within your {format_inr_paise(limit_paise)} limit. "
+                f"Lowest is {format_inr_paise(int(cheapest['total_paise']))} from {preferred_seller}."
+            ),
+        }
+
+    if above:
+        lowest = above[0]
+        proposed = int(lowest["total_paise"])
+        delta = proposed - int(limit_paise)
+        exceeds_max_tx = max_tx_paise is not None and proposed > int(max_tx_paise)
+        exceeds_daily = daily_remaining_paise is not None and proposed > int(daily_remaining_paise)
+        alternatives = [{**o, "delta_paise": int(o["total_paise"]) - int(limit_paise)} for o in above[:5]]
+        unapproved_note = (
+            f" Ignored {len(excluded_unapproved)} unapproved-seller offer(s)."
+            if excluded_unapproved
+            else ""
+        )
+        return {
+            **base_meta,
+            "status": "LIMIT_TOO_LOW",
+            "requires_owner_approval": True,
+            "lowest_above_limit": {**lowest, "delta_paise": delta},
+            "alternatives_above_limit": alternatives,
+            "proposed_cap_paise": proposed,
+            "exceeds_max_tx_policy": exceeds_max_tx,
+            "exceeds_daily_remaining": exceeds_daily,
+            "agent_message": (
+                f"No matching option fits within {format_inr_paise(limit_paise)}. "
+                f"The lowest valid option from {preferred_seller} is {format_inr_paise(proposed)} "
+                f"(+{format_inr_paise(delta)} above your limit).{unapproved_note} "
+                f"Approve a new {format_inr_paise(proposed)} cap on your PayGuard Key to search again and proceed?"
+            ),
+        }
+
+    return {
+        **base_meta,
+        "status": "NO_MATCHING_OFFERS",
+        "requires_owner_approval": False,
+        "lowest_above_limit": None,
+        "alternatives_above_limit": [],
+        "proposed_cap_paise": None,
+        "exceeds_max_tx_policy": False,
+        "exceeds_daily_remaining": False,
+        "agent_message": (
+            f"No matching {purpose} offers from {preferred_seller} for {origin} → {destination} are currently available."
+        ),
+    }

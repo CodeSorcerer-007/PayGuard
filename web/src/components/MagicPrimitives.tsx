@@ -5,13 +5,19 @@ export function PanelCard({
   children,
   tone = 'neutral',
   className = '',
+  'data-testid': dataTestId,
 }: {
   children: ReactNode
   tone?: 'neutral' | 'ok' | 'warn' | 'bad'
   className?: string
   marks?: boolean
+  'data-testid'?: string
 }) {
-  return <div className={`panel-card tone-${tone} ${className}`}>{children}</div>
+  return (
+    <div className={`panel-card tone-${tone} ${className}`} data-testid={dataTestId}>
+      {children}
+    </div>
+  )
 }
 
 export function NumberTicker({

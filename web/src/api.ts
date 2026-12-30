@@ -1,4 +1,6 @@
 import type {
+  AgentOfferReview,
+  CapIncreaseChallenge,
   DashboardSnapshot,
   MonitorDemoResult,
   MonitorStatus,
@@ -235,4 +237,30 @@ export const api = {
     }),
 
   securityLabReport: () => apiFetch<SecurityLabReport>('/api/security-lab/report'),
+
+  reviewAgentOffers: (body: {
+    task_id: string
+    permission_id?: string | null
+    limit_paise?: number
+    inclusive_limit?: boolean
+    refresh?: boolean
+    high_demand_demo?: boolean
+    min_issued_at?: number | null
+  }) =>
+    apiFetch<AgentOfferReview>('/api/agent/review', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  requestCapIncrease: (body: {
+    task_id: string
+    proposed_cap_paise: number
+    inclusive_limit?: boolean
+    previous_permission_id?: string | null
+    raise_policy_cap?: boolean
+  }) =>
+    apiFetch<CapIncreaseChallenge>('/api/agent/request-cap-increase', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 }
