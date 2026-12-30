@@ -16,6 +16,7 @@ import com.payguard.android.model.MonitorDemoResult
 import com.payguard.android.model.MonitorStatus
 import com.payguard.android.model.PermissionCreateRequest
 import com.payguard.android.model.PolicyUpdateRequest
+import com.payguard.android.model.PromptParser
 import com.payguard.android.model.RiskRulesUpdateRequest
 import com.payguard.android.model.RuntimeModeUpdateRequest
 import com.payguard.android.model.SerialPortInfo
@@ -218,16 +219,28 @@ class PayGuardViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setPromptText(text: String) {
-        _uiState.update { it.copy(promptText = text) }
+        _uiState.update { state ->
+            val parsed = PromptParser.parse(text, inclusiveFallback = state.consentPreset == ConsentPreset.UP_TO_800)
+            val nextPreset = when {
+                state.consentPreset == ConsentPreset.EXACT_TICKET -> ConsentPreset.EXACT_TICKET
+                parsed.hasExplicitRule && parsed.inclusive -> ConsentPreset.UP_TO_800
+                parsed.hasExplicitRule && !parsed.inclusive -> ConsentPreset.UNDER_800
+                else -> state.consentPreset
+            }
+            state.copy(promptText = text, consentPreset = nextPreset)
+        }
     }
 
     fun setConsentPreset(preset: ConsentPreset) {
-        val nextPrompt = when (preset) {
-            ConsentPreset.UNDER_800 -> "Book one bus ticket from Chennai to Bengaluru tomorrow for under ₹800."
-            ConsentPreset.UP_TO_800 -> "Book one bus ticket from Chennai to Bengaluru tomorrow for up to ₹800."
-            ConsentPreset.EXACT_TICKET -> "Book the exact ₹750 RedBus AC Sleeper ticket from Chennai to Bengaluru tomorrow."
+        _uiState.update { state ->
+            val parsed = PromptParser.parse(state.promptText, inclusiveFallback = preset == ConsentPreset.UP_TO_800)
+            val nextPrompt = when (preset) {
+                ConsentPreset.UNDER_800 -> PromptParser.replaceRule(state.promptText, nextInclusive = false, basePaise = parsed.basePaise)
+                ConsentPreset.UP_TO_800 -> PromptParser.replaceRule(state.promptText, nextInclusive = true, basePaise = parsed.basePaise)
+                ConsentPreset.EXACT_TICKET -> state.promptText
+            }
+            state.copy(consentPreset = preset, promptText = nextPrompt)
         }
-        _uiState.update { it.copy(consentPreset = preset, promptText = nextPrompt) }
     }
 
     fun continueFromAsk() {
@@ -237,17 +250,14 @@ class PayGuardViewModel(application: Application) : AndroidViewModel(application
             showToast("Emergency stop is active. Resume spending first.")
             return
         }
+        val parsed = PromptParser.parse(state.promptText, inclusiveFallback = preset == ConsentPreset.UP_TO_800)
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, errorBanner = null) }
             try {
                 val draft = repo.createTask(
                     prompt = state.promptText,
-                    limitPaise = when (preset) {
-                        ConsentPreset.UNDER_800 -> 79_999L
-                        ConsentPreset.UP_TO_800 -> 80_000L
-                        ConsentPreset.EXACT_TICKET -> 75_000L
-                    },
-                    inclusiveLimit = preset == ConsentPreset.UP_TO_800,
+                    limitPaise = parsed.limitPaise,
+                    inclusiveLimit = parsed.inclusive,
                     mode = if (preset == ConsentPreset.EXACT_TICKET) "EXACT" else "LIMIT",
                     sellerId = "redbus_demo",
                     uses = 1,

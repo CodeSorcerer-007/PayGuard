@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,6 +60,7 @@ import com.payguard.android.crypto.Pg2Protocol
 import com.payguard.android.model.DashboardSnapshot
 import com.payguard.android.model.Humanize
 import com.payguard.android.model.Offer
+import com.payguard.android.model.PromptParser
 import com.payguard.android.model.TransactionRecord
 import com.payguard.android.ui.components.BadgeTone
 import com.payguard.android.ui.components.HardwareKeyCard
@@ -149,6 +152,7 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AskStep(
     state: PayGuardUiState,
@@ -198,34 +202,42 @@ private fun AskStep(
                 textStyle = MaterialTheme.typography.bodyLarge,
             )
 
-            // Quick consent presets matching web screenshot
-            Row(
+            val parsed = PromptParser.parse(
+                state.promptText,
+                inclusiveFallback = state.consentPreset == ConsentPreset.UP_TO_800,
+            )
+            val baseLabel = PromptParser.formatCompactInr(parsed.basePaise)
+            val strictCapPaise = (parsed.basePaise - 1L).coerceAtLeast(1L)
+            val maxPaise = when (state.consentPreset) {
+                ConsentPreset.UNDER_800 -> strictCapPaise
+                ConsentPreset.UP_TO_800 -> parsed.basePaise
+                ConsentPreset.EXACT_TICKET -> parsed.basePaise
+            }
+
+            // Dynamic consent presets reflecting the user's entered amount
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 PresetChip(
-                    label = "Under ₹800",
+                    label = "Under $baseLabel",
                     selected = state.consentPreset == ConsentPreset.UNDER_800,
                     onClick = { onPresetSelect(ConsentPreset.UNDER_800) },
                 )
                 PresetChip(
-                    label = "Up to ₹800",
+                    label = "Up to $baseLabel",
                     selected = state.consentPreset == ConsentPreset.UP_TO_800,
                     onClick = { onPresetSelect(ConsentPreset.UP_TO_800) },
                 )
                 PresetChip(
-                    label = "Exact ₹750",
+                    label = "Exact $baseLabel",
                     selected = state.consentPreset == ConsentPreset.EXACT_TICKET,
                     onClick = { onPresetSelect(ConsentPreset.EXACT_TICKET) },
                 )
             }
 
-            // Limit summary box
-            val maxPaise = when (state.consentPreset) {
-                ConsentPreset.UNDER_800 -> 79_999L
-                ConsentPreset.UP_TO_800 -> 80_000L
-                ConsentPreset.EXACT_TICKET -> 75_000L
-            }
+            // Dynamic limit summary box
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -285,9 +297,9 @@ private fun AskStep(
             AnimatedVisibility(visible = showCutoff) {
                 Text(
                     text = when (state.consentPreset) {
-                        ConsentPreset.UNDER_800 -> "“Under ₹800” encodes 79,999 paise (₹799.99). A ₹800.00 ticket is blocked by 1 paisa, and base + fees must stay ≤ ₹799.99."
-                        ConsentPreset.UP_TO_800 -> "“Up to ₹800” encodes 80,000 paise (₹800.00 inclusive). ₹800.00 passes; ₹800.01 is blocked."
-                        ConsentPreset.EXACT_TICKET -> "Pins a single RedBus quote for ₹750.00 with fees included and single-use authority."
+                        ConsentPreset.UNDER_800 -> "“Under $baseLabel” encodes $strictCapPaise paise (${CanonicalJson.formatInrPaise(strictCapPaise)}). A ${CanonicalJson.formatInrPaise(parsed.basePaise)} ticket is blocked by 1 paisa, and base + fees must stay ≤ ${CanonicalJson.formatInrPaise(strictCapPaise)}."
+                        ConsentPreset.UP_TO_800 -> "“Up to $baseLabel” encodes ${parsed.basePaise} paise (${CanonicalJson.formatInrPaise(parsed.basePaise)} inclusive). ${CanonicalJson.formatInrPaise(parsed.basePaise)} passes; ${CanonicalJson.formatInrPaise(parsed.basePaise + 1L)} is blocked."
+                        ConsentPreset.EXACT_TICKET -> "Pins a single RedBus quote for ${CanonicalJson.formatInrPaise(parsed.basePaise)} with fees included and single-use authority."
                     },
                     style = MaterialTheme.typography.bodySmall.copy(color = PgInkSecondary),
                 )
@@ -385,7 +397,11 @@ private fun ApproveStep(
             ) {
                 Column {
                     Text(
-                        text = if (draft?.inclusiveLimit == true) "Up to ₹800" else "Strictly under limit",
+                        text = if (draft?.inclusiveLimit == true) {
+                            "Up to ${PromptParser.formatCompactInr(draft.limitPaise)}"
+                        } else {
+                            "Strictly under ${PromptParser.formatCompactInr((draft?.limitPaise ?: 79_999L) + 1L)}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
@@ -498,8 +514,14 @@ private fun PickTicketStep(
             style = MaterialTheme.typography.headlineLarge,
             textAlign = TextAlign.Center,
         )
+        val offers = snapshot.offers
+        val subtitle = if (offers.size >= 2 && offers[0].totalPaise == offers[1].totalPaise) {
+            "Both show ${offers[0].operatorName} for ${PromptParser.formatCompactInr(offers[0].totalPaise)}. Try the unapproved seller first."
+        } else {
+            "Compare the unapproved and approved seller options below."
+        }
         Text(
-            text = "Both show ABC Travels for ₹750. Try the unapproved seller first.",
+            text = subtitle,
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
         )

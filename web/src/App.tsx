@@ -25,6 +25,7 @@ import {
 } from './components/StageChoreography'
 import { MagneticButton, ScrollProgressRule, SwissHeadline } from './components/SwissChrome'
 import { formatCountdown, formatInr, formatIst, formatTravelDate, shortHex } from './format'
+import { formatPromptInr, parsePromptSpec, replacePromptRule } from './promptSpec'
 import {
   humanCity,
   humanPurpose,
@@ -48,26 +49,6 @@ type Step = 1 | 2 | 3 | 4
 
 const DEFAULT_PROMPT = 'Book one bus ticket from Chennai to Bengaluru tomorrow for under ₹800.'
 const EASE_OUT = [0.16, 1, 0.3, 1] as const
-
-function previewPromptLimit(promptText: string, mode: 'LIMIT' | 'EXACT', inclusiveFallback: boolean): string {
-  if (mode === 'EXACT') return 'Exact ticket'
-  const strict = promptText.match(/\b(?:under|below|less\s+than)\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)/i)
-  if (strict) {
-    const val = Math.round(Number(strict[1].replace(/,/g, '')) * 100)
-    if (Number.isFinite(val) && val > 1) return `${formatInr(val - 1)} max`
-  }
-  const incl = promptText.match(/\b(?:up\s+to|at\s+most|max(?:imum)?|within|<=)\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)/i)
-  if (incl) {
-    const val = Math.round(Number(incl[1].replace(/,/g, '')) * 100)
-    if (Number.isFinite(val) && val > 0) return `${formatInr(val)} max`
-  }
-  const plain = promptText.match(/(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)/i)
-  if (plain) {
-    const val = Math.round(Number(plain[1].replace(/,/g, '')) * 100)
-    if (Number.isFinite(val) && val > 0) return `${formatInr(val)} max`
-  }
-  return inclusiveFallback ? '₹800 max' : '₹799.99 max'
-}
 
 const STAGE_TRANSITION = {
   initial: { opacity: 0, y: 10 },
@@ -512,14 +493,15 @@ export function App() {
     setSelectedPermId(null)
     autoReviewedKeyRef.current = null
     try {
+      const spec = parsePromptSpec(prompt, inclusiveLimit)
       const parsed = await api.createTask(
         prompt,
-        customPromptEdited
+        customPromptEdited && !spec.hasAmount
           ? { mode: consentMode }
           : {
               mode: consentMode,
-              inclusive_limit: inclusiveLimit,
-              limit_paise: inclusiveLimit ? 80000 : 79999,
+              inclusive_limit: spec.inclusive,
+              limit_paise: spec.limitPaise,
             },
       )
       setTask(parsed)
@@ -808,13 +790,12 @@ export function App() {
       ? Math.max(0, Math.min(1, snapshot.invariant.ending_balance_paise / snapshot.invariant.starting_balance_paise))
       : 1
 
-  const previewLimitLabel = customPromptEdited
-    ? previewPromptLimit(prompt, consentMode, inclusiveLimit)
-    : consentMode === 'EXACT'
-    ? 'Exact ticket'
-    : inclusiveLimit
-    ? '₹800 max'
-    : '₹799.99 max'
+  const promptSpec = parsePromptSpec(prompt, inclusiveLimit)
+  const promptBaseLabel = formatPromptInr(promptSpec.basePaise)
+  const previewLimitLabel =
+    consentMode === 'EXACT'
+      ? 'Exact ticket'
+      : `${formatPromptInr(promptSpec.limitPaise)} max`
 
   const chipModeKey = consentMode === 'EXACT' ? 'exact' : inclusiveLimit ? 'inc' : 'strict'
 
@@ -1010,8 +991,13 @@ export function App() {
                         rows={2}
                         value={prompt}
                         onChange={(e) => {
-                          setPrompt(e.target.value)
+                          const nextVal = e.target.value
+                          setPrompt(nextVal)
                           setCustomPromptEdited(true)
+                          const parsedSpec = parsePromptSpec(nextVal, inclusiveLimit)
+                          if (parsedSpec.hasExplicitRule) {
+                            setInclusiveLimit(parsedSpec.inclusive)
+                          }
                         }}
                         placeholder="Book one bus ticket from Chennai to Bengaluru tomorrow for under ₹800."
                       />
@@ -1020,8 +1006,8 @@ export function App() {
                         <div className="chip-row" role="group" aria-label="Approval style">
                           {(
                             [
-                              ['strict', 'Under ₹800'],
-                              ['inc', 'Up to ₹800'],
+                              ['strict', `Under ${promptBaseLabel}`],
+                              ['inc', `Up to ${promptBaseLabel}`],
                               ['exact', 'Approve exact ticket'],
                             ] as ['strict' | 'inc' | 'exact', string][]
                           ).map(([id, label]) => (
@@ -1033,13 +1019,11 @@ export function App() {
                                 if (id === 'strict') {
                                   setConsentMode('LIMIT')
                                   setInclusiveLimit(false)
-                                  setCustomPromptEdited(false)
-                                  setPrompt('Book one bus ticket from Chennai to Bengaluru tomorrow for under ₹800.')
+                                  setPrompt((prev) => replacePromptRule(prev, false, parsePromptSpec(prev, false).basePaise))
                                 } else if (id === 'inc') {
                                   setConsentMode('LIMIT')
                                   setInclusiveLimit(true)
-                                  setCustomPromptEdited(false)
-                                  setPrompt('Book one bus ticket from Chennai to Bengaluru tomorrow for up to ₹800.')
+                                  setPrompt((prev) => replacePromptRule(prev, true, parsePromptSpec(prev, true).basePaise))
                                 } else {
                                   setConsentMode('EXACT')
                                 }
@@ -1074,7 +1058,7 @@ export function App() {
                       <details className="disclosure">
                         <summary>See exact cutoff</summary>
                         <div style={{ paddingTop: 10 }}>
-                          <BoundaryGauge mode={consentMode} inclusive={inclusiveLimit} />
+                          <BoundaryGauge mode={consentMode} inclusive={inclusiveLimit} baseAmountPaise={promptSpec.basePaise} />
                         </div>
                       </details>
 
@@ -1361,7 +1345,9 @@ export function App() {
                       <p className="page-sub">
                         {reviewBatchTs !== null
                           ? 'High-demand market test: check how your approved cap protects against unapproved sellers and peak fares.'
-                          : 'Both show ABC Travels for ₹750. Try the unapproved seller first.'}
+                          : shownOffers.length >= 2 && shownOffers[0].total_paise === shownOffers[1].total_paise
+                          ? `Both show ${shownOffers[0].operator_name} for ${formatInr(shownOffers[0].total_paise, shownOffers[0].total_paise % 100 === 0)}. Try the unapproved seller first.`
+                          : 'Compare the unapproved and approved seller options below.'}
                       </p>
                     </div>
 
@@ -1646,7 +1632,7 @@ export function App() {
                                 {
                                   key: 'price',
                                   label: 'Price',
-                                  exp: `Allowed: ${activePerm ? formatInr(activePerm.signed_amount_paise) : 'Under ₹800'}`,
+                                  exp: `Allowed: ${activePerm ? formatInr(activePerm.signed_amount_paise) : 'Your signed limit'}`,
                                   act: formatInr(latestTx.requested_amount_paise),
                                   bad: priceBad,
                                 },

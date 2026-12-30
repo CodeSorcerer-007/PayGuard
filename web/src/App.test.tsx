@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { formatInr } from './format'
+import { formatPromptInr, parsePromptSpec, replacePromptRule } from './promptSpec'
 import {
   humanCheckName,
   humanCity,
@@ -66,5 +67,32 @@ describe('humanize', () => {
     expect(humanCheckName('seller_id')).toBe('Approved seller')
     expect(humanScenarioInfo('parallel_race_20').group).toBe('stress')
     expect(humanScenarioInfo('wrong_seller_750').group).toBe('everyday')
+  })
+})
+
+describe('promptSpec', () => {
+  it('parses dynamic under / up to amounts and preserves them when toggling rules', () => {
+    expect(parsePromptSpec('Book one bus ticket for under ₹200.', false)).toEqual({
+      basePaise: 20000,
+      inclusive: false,
+      limitPaise: 19999,
+      hasAmount: true,
+      hasExplicitRule: true,
+    })
+    expect(parsePromptSpec('Book one bus ticket for up to ₹1,500.', false)).toEqual({
+      basePaise: 150000,
+      inclusive: true,
+      limitPaise: 150000,
+      hasAmount: true,
+      hasExplicitRule: true,
+    })
+    expect(replacePromptRule('Book one bus ticket for under ₹200.', true, 20000)).toBe(
+      'Book one bus ticket for up to ₹200.',
+    )
+    expect(replacePromptRule('Book one bus ticket for up to ₹1,500.', false, 150000)).toBe(
+      'Book one bus ticket for under ₹1,500.',
+    )
+    expect(formatPromptInr(19999)).toBe('₹199.99')
+    expect(formatPromptInr(20000)).toBe('₹200')
   })
 })

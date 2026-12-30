@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react'
+import { formatInr } from '../format'
 
 const SWISS_EASE = [0.16, 1, 0.3, 1] as const
 
@@ -158,29 +159,41 @@ export function SecurityPipelineDiagram({
 
 /* ---------------------------------------------------------------------------
  * Stage 01: Precision Swiss Vernier Caliper Boundary Gauge
- * Calibrated scale from ₹795 to ₹805 showing the exact 1-paisa cutoff line
- * between allowed (emerald) and blocked (vermilion diagonal hatch).
+ * Calibrated scale centered dynamically on the user's entered amount, showing
+ * the exact 1-paisa cutoff line between allowed and blocked.
  * --------------------------------------------------------------------------- */
 export function BoundaryGauge({
   mode,
   inclusive,
+  baseAmountPaise = 80000,
 }: {
   mode: 'LIMIT' | 'EXACT'
   inclusive: boolean
+  baseAmountPaise?: number
 }) {
-  const fillPct = mode === 'EXACT' ? 100 : inclusive ? 56 : 48
-  const ticks = [795, 796, 797, 798, 799, 800, 801, 802, 803, 804, 805]
-  const labelLeft = mode === 'EXACT' ? 'Bound to 1 quote hash' : inclusive ? 'Allows ≤ ₹800.00' : 'Allows ≤ ₹799.99'
-  const labelRight = mode === 'EXACT' ? 'No substitute' : inclusive ? 'Blocks ₹800.01+' : 'Blocks ₹800.00+'
+  const safeBase = Math.max(100, Math.round(baseAmountPaise))
+  const centerRupees = Math.round(safeBase / 100)
+  const startRupees = Math.max(0, centerRupees - 5)
+  const ticks = Array.from({ length: 11 }, (_, idx) => startRupees + idx)
+  const allowCapPaise = inclusive ? safeBase : Math.max(1, safeBase - 1)
+  const blockMinPaise = inclusive ? safeBase + 1 : safeBase
+  const rangeStartPaise = startRupees * 100
+  const rangeSpanPaise = 1000
+  const rawPct = ((allowCapPaise - rangeStartPaise) / rangeSpanPaise) * 100
+  const fillPct = mode === 'EXACT' ? 100 : Math.max(12, Math.min(88, rawPct))
+  const labelLeft = mode === 'EXACT' ? 'Bound to 1 quote hash' : `Allows ≤ ${formatInr(allowCapPaise)}`
+  const labelRight = mode === 'EXACT' ? 'No substitute' : `Blocks ${formatInr(blockMinPaise)}+`
 
   return (
     <div className="gauge-wrap" aria-hidden="true">
       {mode === 'LIMIT' && (
         <div className="vernier-ticks mono">
           {ticks.map((v) => (
-            <span key={v} className={`v-tick ${v === 800 ? 'zero' : v % 5 === 0 ? 'major' : ''}`}>
+            <span key={v} className={`v-tick ${v === centerRupees ? 'zero' : v % 5 === 0 ? 'major' : ''}`}>
               <i />
-              {(v === 795 || v === 800 || v === 805) && <em>₹{v}</em>}
+              {(v === startRupees || v === centerRupees || v === startRupees + 10) && (
+                <em>{formatInr(v * 100, true)}</em>
+              )}
             </span>
           ))}
         </div>
@@ -201,7 +214,7 @@ export function BoundaryGauge({
             transition={{ type: 'spring', stiffness: 380, damping: 32 }}
           >
             <span className="gauge-pin-head mono">
-              {inclusive ? '800.00' : '799.99'}
+              {(allowCapPaise / 100).toFixed(2)}
             </span>
           </motion.span>
         )}

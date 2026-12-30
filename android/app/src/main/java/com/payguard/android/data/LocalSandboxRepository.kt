@@ -32,6 +32,7 @@ import com.payguard.android.model.PermissionCreateRequest
 import com.payguard.android.model.PhysicalInput
 import com.payguard.android.model.PolicyState
 import com.payguard.android.model.PolicyUpdateRequest
+import com.payguard.android.model.PromptParser
 import com.payguard.android.model.RecoveryAuditLog
 import com.payguard.android.model.RecoveryEvent
 import com.payguard.android.model.RecoveryRunResponse
@@ -380,17 +381,10 @@ class LocalSandboxRepository(
         uses: Int?,
     ): TaskDraft = mutex.withLock {
         val lower = prompt.lowercase(Locale.ENGLISH)
-        val parsedInclusive = inclusiveLimit ?: (
-            lower.contains("up to") || lower.contains("upto") || lower.contains("at most") || lower.contains("max ")
-        )
+        val parsedPrompt = PromptParser.parse(prompt, inclusiveFallback = inclusiveLimit ?: false)
+        val parsedInclusive = inclusiveLimit ?: parsedPrompt.inclusive
         val parsedMode = mode ?: if (lower.contains("exact")) "EXACT" else "LIMIT"
-        val rupeeMatch = Regex("""₹\s*(\d+(?:\.\d{1,2})?)""").find(prompt)
-            ?: Regex("""\b(\d{3,6})\b""").find(prompt)
-        val rawRupees = rupeeMatch?.groupValues?.get(1)
-        val basePaise = limitPaise ?: run {
-            val parsed = rawRupees?.let { runCatching { CanonicalJson.parseInrToPaise(it) }.getOrNull() } ?: 80_000L
-            if (!parsedInclusive && parsedMode == "LIMIT" && parsed % 100L == 0L && parsed > 1L) parsed - 1L else parsed
-        }
+        val basePaise = limitPaise ?: parsedPrompt.limitPaise
         val org = origin ?: if (lower.contains("mysuru")) "MYS" else "CHE"
         val dst = destination ?: when {
             lower.contains("mysuru") && !lower.contains("chennai") -> "BLR"
