@@ -4,8 +4,13 @@ import com.payguard.android.crypto.CanonicalJson
 import com.payguard.android.crypto.Ed25519Crypto
 import com.payguard.android.crypto.EvidenceVerifier
 import com.payguard.android.crypto.Pg2Protocol
+import com.payguard.android.model.AgentOfferAlternative
+import com.payguard.android.model.AgentOfferReview
+import com.payguard.android.model.AgentReviewRequest
 import com.payguard.android.model.AuthMeResponse
 import com.payguard.android.model.BalanceInvariant
+import com.payguard.android.model.CapIncreaseChallenge
+import com.payguard.android.model.CapIncreaseRequest
 import com.payguard.android.model.ChallengeCreatedResponse
 import com.payguard.android.model.CoolingApproveResponse
 import com.payguard.android.model.CoolingListResponse
@@ -2226,6 +2231,270 @@ class LocalSandboxRepository(
         )
         val recRes = if (autoRecover) recoverIncompleteTransactionsLocked("SIMULATED_RESTART", now) else null
         SimulateCrashResponse(stage, txId, "Simulated crash at $stage", autoRecover, recRes, recoveryStatusLocked(now), computeInvariantLocked())
+    }
+
+    override suspend fun reviewAgentOffers(request: AgentReviewRequest): AgentOfferReview = mutex.withLock {
+        val now = clockFn()
+        sweepTimersLocked(now)
+        val task = tasks[request.taskId]
+            ?: throw PayGuardApiException(404, "NOT_FOUND", "Task '${request.taskId}' not found.")
+        val dailyRemaining = (policy.dailyLimitPaise - policy.spentTodayIstPaise).coerceAtLeast(0L)
+        val perm = if (request.permissionId != null) {
+            permissions.firstOrNull { it.permissionId == request.permissionId }
+        } else {
+            permissions.asReversed().firstOrNull { it.status == "ACTIVE" && it.remainingUses > 0 }
+        }
+        val effLimit = perm?.remainingPaise ?: task.limitPaise
+        val effIncl = perm?.inclusiveLimit ?: task.inclusiveLimit
+        val sellerLabel = Humanize.seller(task.sellerId)
+
+        if (request.refresh || currentOffers.isEmpty()) {
+            seedOffersLocked(task.origin, task.destination, task.travelDate, task.passengers, now)
+        }
+        val offers = currentOffers.toList().filter {
+            request.minIssuedAt == null || it.issuedAt >= request.minIssuedAt
+        }
+
+        val matching = mutableListOf<Offer>()
+        val excludedUnapproved = mutableListOf<Offer>()
+        var excludedWrongScope = 0
+        for (o in offers) {
+            if (o.isPaid || o.expiresAt <= now) continue
+            if (o.sellerId != task.sellerId) {
+                if (o.productType == task.purpose && o.origin == task.origin && o.destination == task.destination) {
+                    excludedUnapproved.add(o)
+                }
+                continue
+            }
+            if (o.productType != task.purpose || o.origin != task.origin || o.destination != task.destination ||
+                (task.travelDate.isNotBlank() && o.travelDate != task.travelDate) ||
+                o.passengers != task.passengers
+            ) {
+                excludedWrongScope++
+                continue
+            }
+            matching.add(o)
+        }
+        matching.sortBy { it.totalPaise }
+        excludedUnapproved.sortBy { it.totalPaise }
+
+        fun fits(total: Long): Boolean = if (effIncl) total <= effLimit else total < effLimit
+        val within = matching.filter { fits(it.totalPaise) }
+        val above = matching.filter { !fits(it.totalPaise) }
+
+        fun Offer.toAlt(): AgentOfferAlternative = AgentOfferAlternative(
+            quoteId = quoteId,
+            sellerId = sellerId,
+            destinationRef = destinationRef,
+            destinationVersion = destinationVersion,
+            operatorName = operatorName,
+            productType = productType,
+            title = title,
+            origin = origin,
+            destination = destination,
+            travelDate = travelDate,
+            passengers = passengers,
+            baseFarePaise = baseFarePaise,
+            feesPaise = feesPaise,
+            totalPaise = totalPaise,
+            currency = currency,
+            issuedAt = issuedAt,
+            expiresAt = expiresAt,
+            quoteSha256 = quoteSha256,
+            signatureHex = signatureHex,
+            sellerNoteExcerpt = sellerNoteExcerpt,
+            scenarioTag = scenarioTag,
+            isPaid = isPaid,
+            deltaPaise = totalPaise - effLimit,
+        )
+
+        val unapprovedCheapest = excludedUnapproved.firstOrNull()?.totalPaise
+        if (within.isNotEmpty()) {
+            val cheapest = within.first()
+            return@withLock AgentOfferReview(
+                status = "MATCH_FOUND",
+                requiresOwnerApproval = false,
+                limitPaise = effLimit,
+                inclusiveLimit = effIncl,
+                preferredSeller = task.sellerId,
+                purpose = task.purpose,
+                origin = task.origin,
+                destination = task.destination,
+                matchingWithinLimit = within,
+                lowestAboveLimit = null,
+                alternativesAboveLimit = above.take(5).map { it.toAlt() },
+                proposedCapPaise = null,
+                exceedsMaxTxPolicy = false,
+                exceedsDailyRemaining = false,
+                excludedUnapprovedCount = excludedUnapproved.size,
+                excludedUnapprovedCheapestPaise = unapprovedCheapest,
+                excludedWrongScopeCount = excludedWrongScope,
+                agentMessage = "Found ${within.size} matching option(s) within your ${CanonicalJson.formatInrPaise(effLimit)} limit. Lowest is ${CanonicalJson.formatInrPaise(cheapest.totalPaise)} from $sellerLabel.",
+                taskId = task.taskId,
+                permissionId = perm?.permissionId,
+                batchIssuedAt = request.minIssuedAt,
+                maxTxPaise = policy.maxTxPaise,
+                dailyLimitPaise = policy.dailyLimitPaise,
+                dailyRemainingPaise = dailyRemaining,
+                offers = offers,
+            )
+        }
+        if (above.isNotEmpty()) {
+            val lowest = above.first()
+            val proposed = lowest.totalPaise
+            val delta = proposed - effLimit
+            val unapprovedNote = if (excludedUnapproved.isNotEmpty()) " Ignored ${excludedUnapproved.size} unapproved-seller offer(s)." else ""
+            return@withLock AgentOfferReview(
+                status = "LIMIT_TOO_LOW",
+                requiresOwnerApproval = true,
+                limitPaise = effLimit,
+                inclusiveLimit = effIncl,
+                preferredSeller = task.sellerId,
+                purpose = task.purpose,
+                origin = task.origin,
+                destination = task.destination,
+                matchingWithinLimit = emptyList(),
+                lowestAboveLimit = lowest.toAlt(),
+                alternativesAboveLimit = above.take(5).map { it.toAlt() },
+                proposedCapPaise = proposed,
+                exceedsMaxTxPolicy = proposed > policy.maxTxPaise,
+                exceedsDailyRemaining = proposed > dailyRemaining,
+                excludedUnapprovedCount = excludedUnapproved.size,
+                excludedUnapprovedCheapestPaise = unapprovedCheapest,
+                excludedWrongScopeCount = excludedWrongScope,
+                agentMessage = "No matching option fits within ${CanonicalJson.formatInrPaise(effLimit)}. The lowest valid option from $sellerLabel is ${CanonicalJson.formatInrPaise(proposed)} (+${CanonicalJson.formatInrPaise(delta)} above your limit).$unapprovedNote Approve a new ${CanonicalJson.formatInrPaise(proposed)} cap on your PayGuard Key to search again and proceed?",
+                taskId = task.taskId,
+                permissionId = perm?.permissionId,
+                batchIssuedAt = request.minIssuedAt,
+                maxTxPaise = policy.maxTxPaise,
+                dailyLimitPaise = policy.dailyLimitPaise,
+                dailyRemainingPaise = dailyRemaining,
+                offers = offers,
+            )
+        }
+        AgentOfferReview(
+            status = "NO_MATCHING_OFFERS",
+            requiresOwnerApproval = false,
+            limitPaise = effLimit,
+            inclusiveLimit = effIncl,
+            preferredSeller = task.sellerId,
+            purpose = task.purpose,
+            origin = task.origin,
+            destination = task.destination,
+            excludedUnapprovedCount = excludedUnapproved.size,
+            excludedUnapprovedCheapestPaise = unapprovedCheapest,
+            excludedWrongScopeCount = excludedWrongScope,
+            agentMessage = "No matching ${task.purpose} offers from $sellerLabel for ${task.origin} → ${task.destination} are currently available.",
+            taskId = task.taskId,
+            permissionId = perm?.permissionId,
+            batchIssuedAt = request.minIssuedAt,
+            maxTxPaise = policy.maxTxPaise,
+            dailyLimitPaise = policy.dailyLimitPaise,
+            dailyRemainingPaise = dailyRemaining,
+            offers = offers,
+        )
+    }
+
+    override suspend fun requestCapIncrease(request: CapIncreaseRequest): CapIncreaseChallenge = mutex.withLock {
+        val now = clockFn()
+        if (policy.stopped) {
+            throw PayGuardApiException(409, "STOPPED", "Emergency Stop is active. Resume before requesting a higher limit.")
+        }
+        if (!deviceOnline) {
+            throw PayGuardApiException(503, "DEVICE_OFFLINE", "PayGuard Key is offline. Reconnect before requesting approval.")
+        }
+        if (boardBSwapped) {
+            throw PayGuardApiException(409, "DEVICE_KEY_MISMATCH", "Unrecognised Key detected (Board B swap). Original pin preserved.")
+        }
+        if (!displayVerified) {
+            throw PayGuardApiException(409, "DISPLAY_UNVERIFIED", "Key display fault detected; signing disabled.")
+        }
+        val proposed = CanonicalJson.validatePaise(request.proposedCapPaise)
+        val task = tasks[request.taskId]
+            ?: throw PayGuardApiException(404, "NOT_FOUND", "Task '${request.taskId}' not found.")
+        val dailyRemaining = (policy.dailyLimitPaise - policy.spentTodayIstPaise).coerceAtLeast(0L)
+        if (proposed > dailyRemaining) {
+            throw PayGuardApiException(400, "DAILY_LIMIT_EXCEEDED", "Proposed cap exceeds remaining daily limit (${CanonicalJson.formatInrPaise(dailyRemaining)}).")
+        }
+        val policyCapRaised = proposed > policy.maxTxPaise
+        if (policyCapRaised) {
+            if (!request.raisePolicyCap) {
+                throw PayGuardApiException(400, "POLICY_TIGHTENED", "Proposed cap exceeds current per-transaction policy limit (${CanonicalJson.formatInrPaise(policy.maxTxPaise)}).")
+            }
+            policy = policy.copy(maxTxPaise = proposed, policyVersion = policy.policyVersion + 1)
+        }
+        val prevLimit = request.previousPermissionId
+            ?.let { id -> permissions.firstOrNull { it.permissionId == id }?.signedAmountPaise }
+            ?: task.limitPaise
+        val merchant = merchants[task.sellerId]
+            ?: throw PayGuardApiException(400, "UNKNOWN_SELLER", "Unknown seller '${task.sellerId}'.")
+        val grantHex = Ed25519Crypto.randomIdHex()
+        val challengeId = "chl_${Ed25519Crypto.randomIdHex().take(16)}"
+        val cappedTtl = task.ttlSeconds.coerceIn(1, 300)
+        val payload = Pg2Protocol.Pg2Payload(
+            mode = "LIMIT",
+            environment = environment,
+            keyFingerprint = signerKey.fingerprint,
+            owner = ownerId,
+            agent = agentId,
+            id = grantHex,
+            nonce = Ed25519Crypto.randomIdHex(),
+            generation = policy.authGeneration,
+            purpose = task.purpose,
+            seller = task.sellerId,
+            destinationRef = merchant.meta.destinationRef,
+            origin = task.origin,
+            destination = task.destination,
+            travelDate = task.travelDate,
+            passengers = task.passengers,
+            currency = "INR",
+            amountPaise = proposed,
+            uses = task.uses,
+            quoteSha256 = "-",
+            issuedAt = now,
+            reviewBy = now + task.reviewSeconds.coerceAtMost(cappedTtl),
+            expiresAt = now + cappedTtl,
+        )
+        val ascii = payload.toAscii()
+        val pages = Pg2Protocol.renderOledPages(payload, request.inclusiveLimit)
+        val targetId = "prm_${grantHex.take(16)}"
+        pendingChallenge = PendingChallenge(
+            challengeId = challengeId,
+            targetId = targetId,
+            taskId = task.taskId,
+            payload = payload,
+            inclusiveLimit = request.inclusiveLimit,
+            pages = pages,
+            pagesViewed = 1,
+        )
+        observedEvents.add(ObservedEvent(now, "TX", "PG2 PRESENT $ascii"))
+        lastAckFrame = "PG2 DISPLAYED id=${challengeId.take(12)} pages=1/3"
+        appendEvent(
+            eventType = "CAP_INCREASE_REQUESTED",
+            actor = ownerId,
+            entityType = "challenge",
+            entityId = challengeId,
+            outcome = "AWAITING_APPROVAL",
+            reasonCode = "OK",
+            details = linkedMapOf(
+                "task_id" to CanonicalJson.Value.Str(task.taskId),
+                "previous_limit_paise" to CanonicalJson.Value.IntVal(BigInteger.valueOf(prevLimit)),
+                "proposed_cap_paise" to CanonicalJson.Value.IntVal(BigInteger.valueOf(proposed)),
+                "inclusive_limit" to CanonicalJson.Value.Bool(request.inclusiveLimit),
+                "policy_cap_raised" to CanonicalJson.Value.Bool(policyCapRaised),
+            ),
+            now = now,
+        )
+        eventFlow.tryEmit("""{"type":"device_update"}""")
+        CapIncreaseChallenge(
+            challengeId = challengeId,
+            status = "DISPLAYED",
+            payloadAscii = ascii,
+            targetId = targetId,
+            previousLimitPaise = prevLimit,
+            proposedCapPaise = proposed,
+            inclusiveLimit = request.inclusiveLimit,
+        )
     }
 
     private fun oledDisplayStateLocked(now: Long): OledDisplayState? {

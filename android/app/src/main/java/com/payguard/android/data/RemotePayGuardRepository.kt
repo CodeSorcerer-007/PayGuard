@@ -1,7 +1,11 @@
 package com.payguard.android.data
 
 import com.payguard.android.crypto.Ed25519Crypto
+import com.payguard.android.model.AgentOfferReview
+import com.payguard.android.model.AgentReviewRequest
 import com.payguard.android.model.AuthMeResponse
+import com.payguard.android.model.CapIncreaseChallenge
+import com.payguard.android.model.CapIncreaseRequest
 import com.payguard.android.model.ChallengeCreatedResponse
 import com.payguard.android.model.CoolingApproveResponse
 import com.payguard.android.model.CoolingListResponse
@@ -389,6 +393,12 @@ class RemotePayGuardRepository(
         }
         return requestJson("POST", "/api/recovery/simulate-crash", payload.toString())
     }
+
+    override suspend fun reviewAgentOffers(request: AgentReviewRequest): AgentOfferReview =
+        requestJson("POST", "/api/agent/review", json.encodeToString(request))
+
+    override suspend fun requestCapIncrease(request: CapIncreaseRequest): CapIncreaseChallenge =
+        requestJson("POST", "/api/agent/request-cap-increase", json.encodeToString(request))
 
     private fun enc(raw: String): String = URLEncoder.encode(raw, Charsets.UTF_8.name())
 

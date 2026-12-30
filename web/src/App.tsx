@@ -1327,14 +1327,14 @@ export function App() {
                       )}
                       <SwissHeadline
                         text={
-                          reviewBatchTs !== null && offerReview?.status === 'LIMIT_TOO_LOW'
+                          offerReview?.status === 'LIMIT_TOO_LOW'
                             ? 'No ticket fits your limit. Review options.'
                             : reviewBatchTs !== null && offerReview?.status === 'MATCH_FOUND'
                             ? 'Updated cap approved. Ready to book.'
                             : 'Two tickets look identical. Test what happens.'
                         }
                         lines={
-                          reviewBatchTs !== null && offerReview?.status === 'LIMIT_TOO_LOW'
+                          offerReview?.status === 'LIMIT_TOO_LOW'
                             ? ['No ticket fits your limit.', 'Review options.']
                             : reviewBatchTs !== null && offerReview?.status === 'MATCH_FOUND'
                             ? ['Updated cap approved.', 'Ready to book.']
@@ -1343,7 +1343,9 @@ export function App() {
                         className="page-title"
                       />
                       <p className="page-sub">
-                        {reviewBatchTs !== null
+                        {offerReview?.status === 'LIMIT_TOO_LOW'
+                          ? `No approved-seller ticket fits within ${formatInr(offerReview.limit_paise, offerReview.limit_paise % 100 === 0)}. Approve a higher cap below, or test how PayGuard blocks over-limit and unapproved requests.`
+                          : reviewBatchTs !== null
                           ? 'High-demand market test: check how your approved cap protects against unapproved sellers and peak fares.'
                           : shownOffers.length >= 2 && shownOffers[0].total_paise === shownOffers[1].total_paise
                           ? `Both show ${shownOffers[0].operator_name} for ${formatInr(shownOffers[0].total_paise, shownOffers[0].total_paise % 100 === 0)}. Try the unapproved seller first.`
@@ -1401,7 +1403,7 @@ export function App() {
                               <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
                                 Excluded {offerReview.excluded_unapproved_count} cheaper unapproved-seller offer(s)
                                 {offerReview.excluded_unapproved_cheapest_paise
-                                  ? ` (e.g. ${formatInr(offerReview.excluded_unapproved_cheapest_paise, true)} from other_demo)`
+                                  ? ` (e.g. ${formatInr(offerReview.excluded_unapproved_cheapest_paise, true)} from ${humanSeller('other_demo')})`
                                   : ''}{' '}
                                 — the agent never proposes raising your cap for an unapproved seller.
                               </div>
@@ -1471,8 +1473,35 @@ export function App() {
 
                     <div className="offers-grid">
                       {shownOffers.map((offer, idx) => {
-                        const isOther = offer.seller_id !== 'redbus_demo'
                         const isChecking = checkingOfferId === offer.quote_id
+                        const isOther = activePerm ? offer.seller_id !== activePerm.seller_id : offer.seller_id !== 'redbus_demo'
+                        const isOverLimit =
+                          !isOther &&
+                          consentMode === 'LIMIT' &&
+                          activePerm !== null &&
+                          offer.total_paise > activePerm.remaining_paise
+                        const cardTone = isOther || isOverLimit ? 'warn' : 'ok'
+                        const badgeLabel = isOther
+                          ? 'Unapproved seller'
+                          : isOverLimit
+                          ? 'Over limit'
+                          : 'Approved seller'
+                        const stripClass = isOther || isOverLimit ? 'bad' : 'ok'
+                        const stripLabel = isOther
+                          ? "Doesn't match your approval"
+                          : isOverLimit && activePerm
+                          ? `Exceeds ${formatInr(activePerm.remaining_paise, activePerm.remaining_paise % 100 === 0)} limit by ${formatInr(offer.total_paise - activePerm.remaining_paise, (offer.total_paise - activePerm.remaining_paise) % 100 === 0)}`
+                          : 'Matches your approval'
+                        const btnClass = isOther || isOverLimit ? 'btn-ghost' : 'btn-accent'
+                        const btnLabel = isChecking
+                          ? 'Checking…'
+                          : consentMode === 'EXACT'
+                          ? 'Review this ticket on Key'
+                          : isOther
+                          ? 'Try this unapproved seller'
+                          : isOverLimit
+                          ? 'Test over-limit block'
+                          : 'Buy from approved seller'
                         return (
                           <motion.div
                             key={offer.quote_id}
@@ -1481,14 +1510,14 @@ export function App() {
                             transition={{ delay: idx * 0.08, duration: 0.28, ease: EASE_OUT }}
                           >
                             <PanelCard
-                              tone={isOther ? 'warn' : 'ok'}
+                              tone={cardTone}
                               className={`ticket-card ${isChecking ? 'checking' : ''}`}
                             >
                               {isChecking && <div className="laser-scan-beam" aria-hidden="true" />}
 
                               <div className="row-between">
-                                <span className={`badge ${isOther ? 'warn' : 'ok'}`}>
-                                  {isOther ? 'Unapproved seller' : 'Approved seller'}
+                                <span className={`badge ${cardTone}`}>
+                                  {badgeLabel}
                                 </span>
                                 <span style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
                                   {formatCountdown(offer.expires_at, nowSec)}
@@ -1504,8 +1533,8 @@ export function App() {
 
                               <div className="ticket-price num">{formatInr(offer.total_paise, true)}</div>
 
-                              <div className={`seller-id-strip ${isOther ? 'bad' : 'ok'}`}>
-                                <span>{isOther ? "Doesn't match your approval" : 'Matches your approval'}</span>
+                              <div className={`seller-id-strip ${stripClass}`}>
+                                <span>{stripLabel}</span>
                                 <span className="mono" style={{ fontSize: 11, opacity: 0.78 }}>{offer.seller_id}</span>
                               </div>
 
@@ -1523,18 +1552,12 @@ export function App() {
 
                               <MagneticButton
                                 type="button"
-                                className={`btn btn-block ${isOther ? 'btn-ghost' : 'btn-accent'}`}
+                                className={`btn btn-block ${btnClass}`}
                                 style={{ marginTop: 'auto' }}
                                 disabled={busy || !isOwner}
                                 onClick={() => handleSubmitTicket(offer)}
                               >
-                                {isChecking
-                                  ? 'Checking…'
-                                  : consentMode === 'EXACT'
-                                  ? 'Review this ticket on Key'
-                                  : isOther
-                                  ? 'Try this unapproved seller'
-                                  : 'Buy from approved seller'}
+                                {btnLabel}
                               </MagneticButton>
                             </PanelCard>
                           </motion.div>

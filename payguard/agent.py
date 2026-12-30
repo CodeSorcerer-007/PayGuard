@@ -369,6 +369,14 @@ def evaluate_offers_for_limit(
     """
     from payguard.canonical import format_inr_paise
 
+    def _seller_label(seller_id: str) -> str:
+        if seller_id == "redbus_demo":
+            return "RedBus"
+        if seller_id == "other_demo":
+            return "Other Seller"
+        return seller_id
+
+    seller_label = _seller_label(preferred_seller)
     matching: list[dict[str, Any]] = []
     excluded_unapproved: list[dict[str, Any]] = []
     excluded_wrong_scope = 0
@@ -434,7 +442,7 @@ def evaluate_offers_for_limit(
             "exceeds_daily_remaining": False,
             "agent_message": (
                 f"Found {len(within)} matching option(s) within your {format_inr_paise(limit_paise)} limit. "
-                f"Lowest is {format_inr_paise(int(cheapest['total_paise']))} from {preferred_seller}."
+                f"Lowest is {format_inr_paise(int(cheapest['total_paise']))} from {seller_label}."
             ),
         }
 
@@ -461,7 +469,7 @@ def evaluate_offers_for_limit(
             "exceeds_daily_remaining": exceeds_daily,
             "agent_message": (
                 f"No matching option fits within {format_inr_paise(limit_paise)}. "
-                f"The lowest valid option from {preferred_seller} is {format_inr_paise(proposed)} "
+                f"The lowest valid option from {seller_label} is {format_inr_paise(proposed)} "
                 f"(+{format_inr_paise(delta)} above your limit).{unapproved_note} "
                 f"Approve a new {format_inr_paise(proposed)} cap on your PayGuard Key to search again and proceed?"
             ),
@@ -477,6 +485,6 @@ def evaluate_offers_for_limit(
         "exceeds_max_tx_policy": False,
         "exceeds_daily_remaining": False,
         "agent_message": (
-            f"No matching {purpose} offers from {preferred_seller} for {origin} → {destination} are currently available."
+            f"No matching {purpose} offers from {seller_label} for {origin} → {destination} are currently available."
         ),
     }

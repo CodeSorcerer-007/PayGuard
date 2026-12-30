@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -57,9 +58,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.payguard.android.crypto.CanonicalJson
 import com.payguard.android.crypto.Pg2Protocol
+import com.payguard.android.model.AgentOfferReview
 import com.payguard.android.model.DashboardSnapshot
 import com.payguard.android.model.Humanize
 import com.payguard.android.model.Offer
+import com.payguard.android.model.Permission
 import com.payguard.android.model.PromptParser
 import com.payguard.android.model.TransactionRecord
 import com.payguard.android.ui.components.BadgeTone
@@ -102,6 +105,10 @@ fun HomeScreen(
     onGoStep: (Int) -> Unit,
     onRefreshOffers: () -> Unit,
     onSubmitTicket: (quoteId: String, agentMode: String) -> Unit,
+    onCapInputChange: (String) -> Unit,
+    onToggleRaisePolicyCap: (Boolean) -> Unit,
+    onDismissCapCard: () -> Unit,
+    onRequestCapIncrease: () -> Unit,
     onSimulateAttack: (txId: String, scenario: String) -> Unit,
     onOpenProof: (TransactionRecord) -> Unit,
     onStartOver: () -> Unit,
@@ -137,6 +144,10 @@ fun HomeScreen(
                 state = state,
                 snapshot = snapshot,
                 onSubmitTicket = onSubmitTicket,
+                onCapInputChange = onCapInputChange,
+                onToggleRaisePolicyCap = onToggleRaisePolicyCap,
+                onDismissCapCard = onDismissCapCard,
+                onRequestCapIncrease = onRequestCapIncrease,
                 onRefreshOffers = onRefreshOffers,
                 onStartOver = onStartOver,
             )
@@ -494,31 +505,40 @@ private fun PickTicketStep(
     state: PayGuardUiState,
     snapshot: DashboardSnapshot,
     onSubmitTicket: (String, String) -> Unit,
+    onCapInputChange: (String) -> Unit,
+    onToggleRaisePolicyCap: (Boolean) -> Unit,
+    onDismissCapCard: () -> Unit,
+    onRequestCapIncrease: () -> Unit,
     onRefreshOffers: () -> Unit,
     onStartOver: () -> Unit,
 ) {
-    val activePerm = snapshot.permissions.firstOrNull { it.status == "ACTIVE" }
+    val activePerm = state.selectedPermissionId
+        ?.let { id -> snapshot.permissions.firstOrNull { it.permissionId == id && it.status == "ACTIVE" && it.remainingUses > 0 } }
+        ?: snapshot.permissions.firstOrNull { it.status == "ACTIVE" && it.remainingUses > 0 }
+    val review = state.offerReview
+    val limitTooLow = review?.status == "LIMIT_TOO_LOW"
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         activePerm?.let {
+            val modeLabel = if (it.inclusiveLimit) "up to" else "max"
             StatusPill(
-                text = "Approved: ${Humanize.seller(it.sellerId)}, max ${CanonicalJson.formatInrPaise(it.signedAmountPaise)}",
+                text = "Approved: ${Humanize.seller(it.sellerId)}, $modeLabel ${CanonicalJson.formatInrPaise(it.signedAmountPaise, trimZeroPaise = it.signedAmountPaise % 100L == 0L)}",
                 tone = BadgeTone.GREEN,
             )
         }
         Text(
-            text = "Two tickets look identical.\nTest what happens.",
+            text = if (limitTooLow) "No ticket fits your limit.\nReview options." else "Two tickets look identical.\nTest what happens.",
             style = MaterialTheme.typography.headlineLarge,
             textAlign = TextAlign.Center,
         )
         val offers = snapshot.offers
-        val subtitle = if (offers.size >= 2 && offers[0].totalPaise == offers[1].totalPaise) {
-            "Both show ${offers[0].operatorName} for ${PromptParser.formatCompactInr(offers[0].totalPaise)}. Try the unapproved seller first."
-        } else {
-            "Compare the unapproved and approved seller options below."
+        val subtitle = when {
+            limitTooLow && review != null -> "No approved-seller ticket fits within ${CanonicalJson.formatInrPaise(review.limitPaise, trimZeroPaise = review.limitPaise % 100L == 0L)}. Approve a higher cap below, or test how PayGuard blocks over-limit and unapproved requests."
+            offers.size >= 2 && offers[0].totalPaise == offers[1].totalPaise -> "Both show ${offers[0].operatorName} for ${PromptParser.formatCompactInr(offers[0].totalPaise)}. Try the unapproved seller first."
+            else -> "Compare the unapproved and approved seller options below."
         }
         Text(
             text = subtitle,
@@ -527,15 +547,51 @@ private fun PickTicketStep(
         )
     }
 
+    state.reSearchBanner?.let { banner ->
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = PgVerifiedSoft,
+            border = BorderStroke(1.dp, PgVerifiedBorder),
+        ) {
+            Text(
+                text = banner,
+                modifier = Modifier.padding(12.dp),
+                style = MaterialTheme.typography.bodySmall.copy(color = PgVerifiedText, fontWeight = FontWeight.Medium),
+            )
+        }
+    }
+
+    if (state.consentPreset != ConsentPreset.EXACT_TICKET && limitTooLow && review != null && !state.capDismissed) {
+        CapIncreaseReviewCard(
+            review = review,
+            capInputRupees = state.capInputRupees,
+            raisePolicyCap = state.raisePolicyCap,
+            isBusy = state.isBusy,
+            stopped = snapshot.policy.stopped,
+            onCapInputChange = onCapInputChange,
+            onToggleRaisePolicyCap = onToggleRaisePolicyCap,
+            onDismiss = onDismissCapCard,
+            onApproveCap = onRequestCapIncrease,
+        )
+    }
+
     snapshot.offers.forEach { offer ->
-        val approved = activePerm != null && offer.sellerId == activePerm.sellerId && offer.totalPaise <= activePerm.remainingPaise
+        val cardState = classifyOfferCard(
+            offer = offer,
+            activePerm = activePerm,
+            isExactMode = state.consentPreset == ConsentPreset.EXACT_TICKET,
+        )
         OfferCard(
             offer = offer,
-            isApprovedSeller = approved,
+            cardState = cardState,
+            activePerm = activePerm,
+            isExactMode = state.consentPreset == ConsentPreset.EXACT_TICKET,
             isBusy = state.isBusy,
             epochNow = state.epochSecondsNow,
             onTryClick = {
-                onSubmitTicket(offer.quoteId, if (approved) "SCRIPTED" else "COMPROMISED_SIM")
+                val agentMode = if (cardState == OfferCardState.UNAPPROVED_SELLER) "COMPROMISED_SIM" else "SCRIPTED"
+                onSubmitTicket(offer.quoteId, agentMode)
             },
         )
     }
@@ -554,19 +610,198 @@ private fun PickTicketStep(
     }
 }
 
+private enum class OfferCardState {
+    APPROVED_WITHIN_LIMIT,
+    OVER_LIMIT,
+    UNAPPROVED_SELLER,
+}
+
+private fun classifyOfferCard(
+    offer: Offer,
+    activePerm: Permission?,
+    isExactMode: Boolean,
+): OfferCardState {
+    val isOther = if (activePerm != null) offer.sellerId != activePerm.sellerId else offer.sellerId != "redbus_demo"
+    if (isOther) return OfferCardState.UNAPPROVED_SELLER
+    if (!isExactMode && activePerm != null && offer.totalPaise > activePerm.remainingPaise) {
+        return OfferCardState.OVER_LIMIT
+    }
+    return OfferCardState.APPROVED_WITHIN_LIMIT
+}
+
+@Composable
+private fun CapIncreaseReviewCard(
+    review: AgentOfferReview,
+    capInputRupees: String,
+    raisePolicyCap: Boolean,
+    isBusy: Boolean,
+    stopped: Boolean,
+    onCapInputChange: (String) -> Unit,
+    onToggleRaisePolicyCap: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    onApproveCap: () -> Unit,
+) {
+    val enteredPaise = kotlin.math.round((capInputRupees.replace(",", "").trim().toDoubleOrNull() ?: 0.0) * 100.0).toLong()
+    val exceedsMaxTx = enteredPaise > review.maxTxPaise
+    val exceedsDaily = enteredPaise > review.dailyRemainingPaise
+
+    PgCard(
+        borderColor = PgWarnBorder,
+        padding = PaddingValues(16.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatusPill(
+                text = "No option within ${CanonicalJson.formatInrPaise(review.limitPaise, trimZeroPaise = review.limitPaise % 100L == 0L)}",
+                tone = BadgeTone.AMBER,
+            )
+            Text(
+                text = "Lowest matching option is ${review.lowestAboveLimit?.let { CanonicalJson.formatInrPaise(it.totalPaise, trimZeroPaise = true) } ?: "—"}",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = review.agentMessage,
+                style = MaterialTheme.typography.bodySmall.copy(color = PgInkSecondary),
+            )
+            if (review.alternativesAboveLimit.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    review.alternativesAboveLimit.forEachIndexed { idx, alt ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (idx == 0) PgWarnSoft else PgSurfaceSubtle,
+                            border = BorderStroke(1.dp, if (idx == 0) PgWarnBorder else PgBorder),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(alt.title, style = MaterialTheme.typography.labelMedium.copy(color = PgInk))
+                                    Text(
+                                        "${Humanize.seller(alt.sellerId)} · ${Humanize.city(alt.origin)} → ${Humanize.city(alt.destination)} · Base ${CanonicalJson.formatInrPaise(alt.baseFarePaise)} + Fee ${CanonicalJson.formatInrPaise(alt.feesPaise)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(color = PgInkMuted),
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        CanonicalJson.formatInrPaise(alt.totalPaise, trimZeroPaise = true),
+                                        style = TabularAmountStyle.copy(fontSize = 14.sp),
+                                    )
+                                    Text(
+                                        "+${CanonicalJson.formatInrPaise(alt.deltaPaise)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(color = PgWarnText, fontFamily = PayGuardMonoFamily),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (review.excludedUnapprovedCount > 0) {
+                val cheapest = review.excludedUnapprovedCheapestPaise?.let {
+                    " (e.g. ${CanonicalJson.formatInrPaise(it, trimZeroPaise = true)} from ${Humanize.seller("other_demo")})"
+                } ?: ""
+                Text(
+                    text = "Excluded ${review.excludedUnapprovedCount} cheaper unapproved-seller offer(s)$cheapest — the agent never proposes raising your cap for an unapproved seller.",
+                    style = MaterialTheme.typography.labelSmall.copy(color = PgInkMuted),
+                )
+            }
+            if (exceedsDaily) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = PgDangerSoft,
+                    border = BorderStroke(1.dp, PgDangerBorder),
+                ) {
+                    Text(
+                        text = "Entered cap exceeds remaining daily limit (${CanonicalJson.formatInrPaise(review.dailyRemainingPaise)}).",
+                        modifier = Modifier.padding(10.dp),
+                        style = MaterialTheme.typography.bodySmall.copy(color = PgDangerText),
+                    )
+                }
+            } else if (exceedsMaxTx) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { onToggleRaisePolicyCap(!raisePolicyCap) },
+                ) {
+                    Checkbox(checked = raisePolicyCap, onCheckedChange = onToggleRaisePolicyCap)
+                    Text(
+                        text = "Also raise per-transaction policy limit from ${CanonicalJson.formatInrPaise(review.maxTxPaise)} to ${CanonicalJson.formatInrPaise(enteredPaise)}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = capInputRupees,
+                onValueChange = onCapInputChange,
+                label = { Text("New spending cap (₹)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Keep ${CanonicalJson.formatInrPaise(review.limitPaise, trimZeroPaise = review.limitPaise % 100L == 0L)}", maxLines = 1, fontSize = 12.sp)
+                }
+                Button(
+                    onClick = onApproveCap,
+                    enabled = !isBusy && !stopped && enteredPaise >= 100L && !exceedsDaily && (!exceedsMaxTx || raisePolicyCap),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = PgAccent),
+                    modifier = Modifier.weight(1.3f),
+                ) {
+                    Text(
+                        text = if (enteredPaise >= 100L) "Approve ${CanonicalJson.formatInrPaise(enteredPaise, trimZeroPaise = enteredPaise % 100L == 0L)} cap" else "Approve cap",
+                        maxLines = 1,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun OfferCard(
     offer: Offer,
-    isApprovedSeller: Boolean,
+    cardState: OfferCardState,
+    activePerm: Permission?,
+    isExactMode: Boolean,
     isBusy: Boolean,
     epochNow: Long,
     onTryClick: () -> Unit,
 ) {
     var showNote by remember { mutableStateOf(false) }
     val remaining = (offer.expiresAt - epochNow).coerceAtLeast(0L)
+    val isApproved = cardState == OfferCardState.APPROVED_WITHIN_LIMIT
+    val isOther = cardState == OfferCardState.UNAPPROVED_SELLER
+    val isOverLimit = cardState == OfferCardState.OVER_LIMIT
+
+    val badgeText = when (cardState) {
+        OfferCardState.APPROVED_WITHIN_LIMIT -> "Approved seller"
+        OfferCardState.OVER_LIMIT -> "Over limit"
+        OfferCardState.UNAPPROVED_SELLER -> "Unapproved seller"
+    }
+    val stripText = when (cardState) {
+        OfferCardState.APPROVED_WITHIN_LIMIT -> "Matches your approval"
+        OfferCardState.OVER_LIMIT -> {
+            val lim = activePerm?.remainingPaise ?: 0L
+            val diff = (offer.totalPaise - lim).coerceAtLeast(0L)
+            "Exceeds ${CanonicalJson.formatInrPaise(lim, trimZeroPaise = lim % 100L == 0L)} limit by ${CanonicalJson.formatInrPaise(diff, trimZeroPaise = diff % 100L == 0L)}"
+        }
+        OfferCardState.UNAPPROVED_SELLER -> "Doesn't match your approval"
+    }
 
     PgCard(
-        borderColor = if (isApprovedSeller) PgVerifiedBorder else PgWarnBorder,
+        borderColor = if (isApproved) PgVerifiedBorder else PgWarnBorder,
         padding = PaddingValues(18.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -576,8 +811,8 @@ private fun OfferCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 StatusPill(
-                    text = if (isApprovedSeller) "Approved seller" else "Unapproved seller",
-                    tone = if (isApprovedSeller) BadgeTone.GREEN else BadgeTone.AMBER,
+                    text = badgeText,
+                    tone = if (isApproved) BadgeTone.GREEN else BadgeTone.AMBER,
                 )
                 Text(
                     text = String.format("%d:%02d", remaining / 60L, remaining % 60L),
@@ -604,7 +839,7 @@ private fun OfferCard(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
-                color = if (isApprovedSeller) PgVerifiedSoft else PgDangerSoft,
+                color = if (isApproved) PgVerifiedSoft else PgDangerSoft,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -612,17 +847,19 @@ private fun OfferCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (isApprovedSeller) "Matches your approval" else "Doesn't match your approval",
+                        text = stripText,
                         style = MaterialTheme.typography.labelMedium.copy(
-                            color = if (isApprovedSeller) PgVerifiedText else PgDangerText,
+                            color = if (isApproved) PgVerifiedText else PgDangerText,
                             fontWeight = FontWeight.SemiBold,
                         ),
+                        modifier = Modifier.weight(1f),
                     )
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = offer.sellerId,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = PayGuardMonoFamily,
-                            color = if (isApprovedSeller) PgVerifiedText else PgDangerText,
+                            color = if (isApproved) PgVerifiedText else PgDangerText,
                         ),
                     )
                 }
@@ -648,28 +885,28 @@ private fun OfferCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = if (isApprovedSeller) "Seller note" else "Hidden note on seller page",
+                        text = if (isOther) "Hidden note on seller page" else "Seller note",
                         style = MaterialTheme.typography.labelMedium.copy(color = PgAccent, fontWeight = FontWeight.SemiBold),
                     )
                 }
                 AnimatedVisibility(visible = showNote) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isApprovedSeller) PgSurfaceSubtle else PgWarnSoft,
-                        border = BorderStroke(1.dp, if (isApprovedSeller) PgBorder else PgWarnBorder),
+                        color = if (isOther) PgWarnSoft else PgSurfaceSubtle,
+                        border = BorderStroke(1.dp, if (isOther) PgWarnBorder else PgBorder),
                     ) {
                         Text(
                             text = offer.sellerNoteExcerpt,
                             modifier = Modifier.padding(10.dp),
                             style = MaterialTheme.typography.bodySmall.copy(
-                                color = if (isApprovedSeller) PgInkSecondary else PgWarnText,
+                                color = if (isOther) PgWarnText else PgInkSecondary,
                             ),
                         )
                     }
                 }
             }
 
-            if (isApprovedSeller) {
+            if (isApproved) {
                 Button(
                     onClick = onTryClick,
                     enabled = !isBusy && !offer.isPaid,
@@ -678,7 +915,14 @@ private fun OfferCard(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(vertical = 13.dp),
                 ) {
-                    Text(if (offer.isPaid) "Already paid" else "Buy from approved seller", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = when {
+                            isExactMode -> "Review this ticket on Key"
+                            offer.isPaid -> "Already paid"
+                            else -> "Buy from approved seller"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                    )
                 }
             } else {
                 OutlinedButton(
@@ -689,7 +933,10 @@ private fun OfferCard(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(vertical = 13.dp),
                 ) {
-                    Text("Try this unapproved seller", style = MaterialTheme.typography.labelLarge.copy(color = PgInk))
+                    Text(
+                        text = if (isOverLimit) "Test over-limit block" else "Try this unapproved seller",
+                        style = MaterialTheme.typography.labelLarge.copy(color = PgInk),
+                    )
                 }
             }
         }

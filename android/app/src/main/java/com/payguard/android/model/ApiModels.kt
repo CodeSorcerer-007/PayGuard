@@ -689,3 +689,88 @@ data class SimulateCrashResponse(
     val status: RecoveryStatus,
     val invariant: BalanceInvariant,
 )
+
+@Serializable
+data class AgentOfferAlternative(
+    @SerialName("quote_id") val quoteId: String,
+    @SerialName("seller_id") val sellerId: String,
+    @SerialName("destination_ref") val destinationRef: String,
+    @SerialName("destination_version") val destinationVersion: Int = 1,
+    @SerialName("operator_name") val operatorName: String = "ABC Travels",
+    @SerialName("product_type") val productType: String = "BUS",
+    val title: String,
+    val origin: String,
+    val destination: String,
+    @SerialName("travel_date") val travelDate: String,
+    val passengers: Int = 1,
+    @SerialName("base_fare_paise") val baseFarePaise: Long,
+    @SerialName("fees_paise") val feesPaise: Long = 0L,
+    @SerialName("total_paise") val totalPaise: Long,
+    val currency: String = "INR",
+    @SerialName("issued_at") val issuedAt: Long,
+    @SerialName("expires_at") val expiresAt: Long,
+    @SerialName("quote_sha256") val quoteSha256: String,
+    @SerialName("signature_hex") val signatureHex: String,
+    @SerialName("seller_note_excerpt") val sellerNoteExcerpt: String? = null,
+    @SerialName("scenario_tag") val scenarioTag: String? = null,
+    @SerialName("is_paid") val isPaid: Boolean = false,
+    @SerialName("delta_paise") val deltaPaise: Long = 0L,
+)
+
+@Serializable
+data class AgentOfferReview(
+    val status: String, // MATCH_FOUND | LIMIT_TOO_LOW | NO_MATCHING_OFFERS
+    @SerialName("requires_owner_approval") val requiresOwnerApproval: Boolean = false,
+    @SerialName("limit_paise") val limitPaise: Long,
+    @SerialName("inclusive_limit") val inclusiveLimit: Boolean = true,
+    @SerialName("preferred_seller") val preferredSeller: String = "redbus_demo",
+    val purpose: String = "BUS",
+    val origin: String = "CHE",
+    val destination: String = "BLR",
+    @SerialName("matching_within_limit") val matchingWithinLimit: List<Offer> = emptyList(),
+    @SerialName("lowest_above_limit") val lowestAboveLimit: AgentOfferAlternative? = null,
+    @SerialName("alternatives_above_limit") val alternativesAboveLimit: List<AgentOfferAlternative> = emptyList(),
+    @SerialName("proposed_cap_paise") val proposedCapPaise: Long? = null,
+    @SerialName("exceeds_max_tx_policy") val exceedsMaxTxPolicy: Boolean = false,
+    @SerialName("exceeds_daily_remaining") val exceedsDailyRemaining: Boolean = false,
+    @SerialName("excluded_unapproved_count") val excludedUnapprovedCount: Int = 0,
+    @SerialName("excluded_unapproved_cheapest_paise") val excludedUnapprovedCheapestPaise: Long? = null,
+    @SerialName("excluded_wrong_scope_count") val excludedWrongScopeCount: Int = 0,
+    @SerialName("agent_message") val agentMessage: String = "",
+    @SerialName("task_id") val taskId: String,
+    @SerialName("permission_id") val permissionId: String? = null,
+    @SerialName("batch_issued_at") val batchIssuedAt: Long? = null,
+    @SerialName("max_tx_paise") val maxTxPaise: Long = 200_000L,
+    @SerialName("daily_limit_paise") val dailyLimitPaise: Long = 200_000L,
+    @SerialName("daily_remaining_paise") val dailyRemainingPaise: Long = 200_000L,
+    val offers: List<Offer> = emptyList(),
+)
+
+@Serializable
+data class CapIncreaseChallenge(
+    @SerialName("challenge_id") val challengeId: String,
+    val status: String,
+    @SerialName("payload_ascii") val payloadAscii: String,
+    @SerialName("target_id") val targetId: String,
+    @SerialName("previous_limit_paise") val previousLimitPaise: Long = 0L,
+    @SerialName("proposed_cap_paise") val proposedCapPaise: Long = 0L,
+    @SerialName("inclusive_limit") val inclusiveLimit: Boolean = true,
+)
+
+@Serializable
+data class AgentReviewRequest(
+    @SerialName("task_id") val taskId: String,
+    @SerialName("permission_id") val permissionId: String? = null,
+    val refresh: Boolean = false,
+    @SerialName("high_demand_demo") val highDemandDemo: Boolean = false,
+    @SerialName("min_issued_at") val minIssuedAt: Long? = null,
+)
+
+@Serializable
+data class CapIncreaseRequest(
+    @SerialName("task_id") val taskId: String,
+    @SerialName("proposed_cap_paise") val proposedCapPaise: Long,
+    @SerialName("inclusive_limit") val inclusiveLimit: Boolean = true,
+    @SerialName("previous_permission_id") val previousPermissionId: String? = null,
+    @SerialName("raise_policy_cap") val raisePolicyCap: Boolean = false,
+)

@@ -1,6 +1,10 @@
 package com.payguard.android.data
 
+import com.payguard.android.model.AgentOfferReview
+import com.payguard.android.model.AgentReviewRequest
 import com.payguard.android.model.AuthMeResponse
+import com.payguard.android.model.CapIncreaseChallenge
+import com.payguard.android.model.CapIncreaseRequest
 import com.payguard.android.model.ChallengeCreatedResponse
 import com.payguard.android.model.CoolingApproveResponse
 import com.payguard.android.model.CoolingListResponse
@@ -119,4 +123,7 @@ interface PayGuardRepository {
     suspend fun runRecovery(): RecoveryRunResponse
     suspend fun resolveReconciliation(txId: String, note: String = "Owner acknowledged and closed without retrying."): TransactionRecord
     suspend fun simulateCrash(stage: String = "after_debit", autoRecover: Boolean = true, amountPaise: Long = 45_000L): SimulateCrashResponse
+
+    suspend fun reviewAgentOffers(request: AgentReviewRequest): AgentOfferReview
+    suspend fun requestCapIncrease(request: CapIncreaseRequest): CapIncreaseChallenge
 }

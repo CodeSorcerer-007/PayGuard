@@ -3,6 +3,7 @@ package com.payguard.android.ui.state
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.payguard.android.crypto.CanonicalJson
 import com.payguard.android.crypto.EvidenceVerifier
 import com.payguard.android.crypto.Pg2Protocol
 import com.payguard.android.data.LocalSandboxRepository
@@ -11,6 +12,9 @@ import com.payguard.android.data.PayGuardRepository
 import com.payguard.android.data.RemotePayGuardRepository
 import com.payguard.android.hardware.AttachedUsbBridge
 import com.payguard.android.hardware.UsbHardwareMonitor
+import com.payguard.android.model.AgentOfferReview
+import com.payguard.android.model.AgentReviewRequest
+import com.payguard.android.model.CapIncreaseRequest
 import com.payguard.android.model.DashboardSnapshot
 import com.payguard.android.model.MonitorDemoResult
 import com.payguard.android.model.MonitorStatus
@@ -54,6 +58,14 @@ data class PayGuardUiState(
     val promptText: String = "Book one bus ticket from Chennai to Bengaluru tomorrow for under ₹800.",
     val consentPreset: ConsentPreset = ConsentPreset.UNDER_800,
     val currentDraft: TaskDraft? = null,
+    val offerReview: AgentOfferReview? = null,
+    val reviewBusy: Boolean = false,
+    val capInputRupees: String = "",
+    val raisePolicyCap: Boolean = false,
+    val capDismissed: Boolean = false,
+    val capIncreasePendingAmountPaise: Long? = null,
+    val selectedPermissionId: String? = null,
+    val reSearchBanner: String? = null,
     val lastResultTx: TransactionRecord? = null,
     val snapshot: DashboardSnapshot? = null,
     val monitorStatus: MonitorStatus? = null,
@@ -177,11 +189,13 @@ class PayGuardViewModel(application: Application) : AndroidViewModel(application
                 lastKnownBalance = snap.policy.balancePaise
 
                 _uiState.update { state ->
-                    val nextStep = if (
+                    val movedToStep3 =
                         state.homeStep == 2 &&
                         snap.device.pending == null &&
                         snap.permissions.any { p -> p.status == "ACTIVE" }
-                    ) 3 else state.homeStep
+                    val nextStep = if (movedToStep3) 3 else state.homeStep
+                    val newestActive = snap.permissions.firstOrNull { p -> p.status == "ACTIVE" && p.remainingUses > 0 }
+                    val effectivePermId = if (movedToStep3) newestActive?.permissionId else state.selectedPermissionId
 
                     state.copy(
                         snapshot = snap,
@@ -192,9 +206,23 @@ class PayGuardViewModel(application: Application) : AndroidViewModel(application
                         errorBanner = null,
                         lastBalanceDeltaPaise = delta ?: state.lastBalanceDeltaPaise,
                         homeStep = nextStep,
+                        selectedPermissionId = effectivePermId,
                         labSelectedTxId = state.labSelectedTxId ?: snap.transactions.firstOrNull()?.txId,
                         serverClockOffsetSec = snap.serverTime - (System.currentTimeMillis() / 1000L),
                     )
+                }
+                val cur = _uiState.value
+                if (cur.homeStep == 3 && cur.consentPreset != ConsentPreset.EXACT_TICKET && cur.currentDraft != null) {
+                    val activePerm = cur.selectedPermissionId
+                        ?.let { id -> snap.permissions.firstOrNull { it.permissionId == id && it.status == "ACTIVE" && it.remainingUses > 0 } }
+                        ?: snap.permissions.firstOrNull { it.status == "ACTIVE" && it.remainingUses > 0 }
+                    val needsReview = cur.offerReview == null || cur.offerReview.permissionId != activePerm?.permissionId || cur.capIncreasePendingAmountPaise != null
+                    if (needsReview && !cur.reviewBusy) {
+                        reviewOffersForActivePermission(
+                            permIdOverride = activePerm?.permissionId,
+                            showCapBanner = cur.capIncreasePendingAmountPaise != null,
+                        )
+                    }
                 }
                 if (delta != null && delta != 0L) {
                     delay(2800L)
@@ -276,7 +304,19 @@ class PayGuardViewModel(application: Application) : AndroidViewModel(application
                         uses = draft.uses,
                     )
                 )
-                _uiState.update { it.copy(currentDraft = draft, homeStep = 2, isBusy = false) }
+                _uiState.update {
+                    it.copy(
+                        currentDraft = draft,
+                        offerReview = null,
+                        capDismissed = false,
+                        raisePolicyCap = false,
+                        capIncreasePendingAmountPaise = null,
+                        selectedPermissionId = null,
+                        reSearchBanner = null,
+                        homeStep = 2,
+                        isBusy = false,
+                    )
+                }
                 refreshAll()
             } catch (e: Exception) {
                 handleError(e)
@@ -286,11 +326,126 @@ class PayGuardViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun goToStep(step: Int) {
-        _uiState.update { it.copy(homeStep = step.coerceIn(1, 4)) }
+        val clamped = step.coerceIn(1, 4)
+        _uiState.update { it.copy(homeStep = clamped) }
+        if (clamped == 3 && _uiState.value.consentPreset != ConsentPreset.EXACT_TICKET) {
+            reviewOffersForActivePermission()
+        }
     }
 
     fun startOver() {
-        _uiState.update { it.copy(homeStep = 1, lastResultTx = null, currentDraft = null) }
+        _uiState.update {
+            it.copy(
+                homeStep = 1,
+                lastResultTx = null,
+                currentDraft = null,
+                offerReview = null,
+                capInputRupees = "",
+                raisePolicyCap = false,
+                capDismissed = false,
+                capIncreasePendingAmountPaise = null,
+                selectedPermissionId = null,
+                reSearchBanner = null,
+            )
+        }
+    }
+
+    fun updateCapInput(value: String) {
+        _uiState.update { it.copy(capInputRupees = value) }
+    }
+
+    fun toggleRaisePolicyCap(checked: Boolean) {
+        _uiState.update { it.copy(raisePolicyCap = checked) }
+    }
+
+    fun dismissCapCard() {
+        _uiState.update { it.copy(capDismissed = true) }
+    }
+
+    fun reviewOffersForActivePermission(permIdOverride: String? = null, showCapBanner: Boolean = false) {
+        val state = _uiState.value
+        val draft = state.currentDraft ?: return
+        val snap = state.snapshot ?: return
+        val perm = (permIdOverride ?: state.selectedPermissionId)
+            ?.let { id -> snap.permissions.firstOrNull { it.permissionId == id && it.status == "ACTIVE" && it.remainingUses > 0 } }
+            ?: snap.permissions.firstOrNull { it.status == "ACTIVE" && it.remainingUses > 0 }
+        viewModelScope.launch {
+            _uiState.update { it.copy(reviewBusy = true) }
+            try {
+                val rev = repo.reviewAgentOffers(
+                    AgentReviewRequest(
+                        taskId = draft.taskId,
+                        permissionId = perm?.permissionId,
+                    )
+                )
+                _uiState.update { cur ->
+                    val nextCapInput = if (rev.status == "LIMIT_TOO_LOW" && rev.proposedCapPaise != null) {
+                        val r = rev.proposedCapPaise / 100.0
+                        if (rev.proposedCapPaise % 100L == 0L) (rev.proposedCapPaise / 100L).toString()
+                        else String.format(java.util.Locale.ENGLISH, "%.2f", r)
+                    } else cur.capInputRupees
+                    val banner = if (showCapBanner && rev.status == "MATCH_FOUND" && perm != null) {
+                        val lowest = rev.matchingWithinLimit.firstOrNull()
+                        val lowestText = lowest?.let { CanonicalJson.formatInrPaise(it.totalPaise, trimZeroPaise = true) } ?: "—"
+                        "Re-searched with your newly approved ${CanonicalJson.formatInrPaise(perm.signedAmountPaise, trimZeroPaise = perm.signedAmountPaise % 100L == 0L)} cap — ${rev.matchingWithinLimit.size} matching ticket(s) found (lowest: $lowestText)."
+                    } else if (rev.status == "LIMIT_TOO_LOW") {
+                        null
+                    } else {
+                        cur.reSearchBanner
+                    }
+                    cur.copy(
+                        offerReview = rev,
+                        reviewBusy = false,
+                        capInputRupees = nextCapInput,
+                        capDismissed = if (rev.status == "LIMIT_TOO_LOW") false else cur.capDismissed,
+                        raisePolicyCap = if (rev.status == "LIMIT_TOO_LOW") false else cur.raisePolicyCap,
+                        capIncreasePendingAmountPaise = null,
+                        reSearchBanner = banner,
+                    )
+                }
+            } catch (e: Exception) {
+                handleError(e)
+                _uiState.update { it.copy(reviewBusy = false) }
+            }
+        }
+    }
+
+    fun requestCapIncrease() {
+        val state = _uiState.value
+        val draft = state.currentDraft ?: return
+        val rev = state.offerReview ?: return
+        val rupees = state.capInputRupees.replace(",", "").trim().toDoubleOrNull() ?: 0.0
+        val proposedPaise = kotlin.math.round(rupees * 100.0).toLong()
+        if (proposedPaise < 100L) {
+            showToast("Enter a valid spending cap (at least ₹1).")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, errorBanner = null, reSearchBanner = null) }
+            try {
+                repo.requestCapIncrease(
+                    CapIncreaseRequest(
+                        taskId = draft.taskId,
+                        proposedCapPaise = proposedPaise,
+                        inclusiveLimit = true,
+                        previousPermissionId = rev.permissionId,
+                        raisePolicyCap = state.raisePolicyCap,
+                    )
+                )
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        capIncreasePendingAmountPaise = proposedPaise,
+                        capDismissed = false,
+                        homeStep = 2,
+                    )
+                }
+                refreshAll()
+            } catch (e: Exception) {
+                handleError(e)
+                _uiState.update { it.copy(isBusy = false) }
+            }
+        }
     }
 
     fun triggerSimAction(action: String) {
@@ -300,19 +455,31 @@ class PayGuardViewModel(application: Application) : AndroidViewModel(application
                 val res = repo.simulatorAction(action)
                 val snap = repo.snapshot()
                 val mon = runCatching { repo.monitorStatus() }.getOrNull()
+                val prevCapPending = _uiState.value.capIncreasePendingAmountPaise
+                var approvedPermId: String? = null
                 _uiState.update { state ->
                     val advance = action == "approve" && res.ok && state.homeStep == 2
                     val goBack = action == "reject" && res.ok && state.homeStep == 2
+                    if (advance) {
+                        approvedPermId = snap.permissions.firstOrNull { it.status == "ACTIVE" && it.remainingUses > 0 }?.permissionId
+                    }
                     state.copy(
                         snapshot = snap,
                         monitorStatus = mon ?: state.monitorStatus,
                         isBusy = false,
+                        selectedPermissionId = approvedPermId ?: state.selectedPermissionId,
                         homeStep = when {
                             advance -> 3
                             goBack -> 1
                             else -> state.homeStep
                         },
                         snackbarMessage = res.detail ?: action,
+                    )
+                }
+                if (approvedPermId != null && _uiState.value.consentPreset != ConsentPreset.EXACT_TICKET) {
+                    reviewOffersForActivePermission(
+                        permIdOverride = approvedPermId,
+                        showCapBanner = prevCapPending != null,
                     )
                 }
             } catch (e: Exception) {
@@ -335,6 +502,9 @@ class PayGuardViewModel(application: Application) : AndroidViewModel(application
                     refresh = true,
                 )
                 refreshAll()
+                if (draft != null && _uiState.value.consentPreset != ConsentPreset.EXACT_TICKET) {
+                    reviewOffersForActivePermission()
+                }
                 _uiState.update { it.copy(isBusy = false) }
             } catch (e: Exception) {
                 handleError(e)
@@ -345,7 +515,9 @@ class PayGuardViewModel(application: Application) : AndroidViewModel(application
 
     fun submitTicket(quoteId: String, agentMode: String) {
         val state = _uiState.value
-        val activePerm = state.snapshot?.permissions?.firstOrNull { it.status == "ACTIVE" }
+        val activePerm = state.selectedPermissionId
+            ?.let { id -> state.snapshot?.permissions?.firstOrNull { it.permissionId == id && it.status == "ACTIVE" && it.remainingUses > 0 } }
+            ?: state.snapshot?.permissions?.firstOrNull { it.status == "ACTIVE" && it.remainingUses > 0 }
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true) }
             try {
